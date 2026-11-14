@@ -77,6 +77,10 @@
           }
         }
       }
+    },
+    "theme": {
+      "type": "string",
+      "description": "Colour theme for the whole video when the style asks for one (half-screen: pitch|navy|crimson|night|royal); empty otherwise."
     }
   }
 }

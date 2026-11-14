@@ -10,7 +10,7 @@ from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, Request
 from fastapi.responses import FileResponse, HTMLResponse
 from pydantic import BaseModel
 
-from . import config, pipeline, planner, render, store, usage, voice
+from . import config, pipeline, planner, render, seo, store, usage, voice
 from .media import probe, to_png
 from .models import ORIENT, Job, Plan
 from .plan import normalize, slug
@@ -32,6 +32,20 @@ def require_token(request: Request, authorization: str = Header(default="")) -> 
 app = FastAPI(title="hfpipe", dependencies=[Depends(require_token)])
 
 
+def recover_interrupted() -> None:
+    """Work runs inside this process, so a job still marked busy at start-up was cut off by a restart. Left alone it
+    would stay busy forever and the app could never start it again."""
+    for job in store.all_jobs():
+        if job.status in ("planning", "rendering", "reviewing"):
+            step = job.status
+            job.status = "rendered" if job.exports else "error"
+            job.error = f"Stopped while {step}: the PC server restarted. Start it again."
+            store.save(job)
+
+
+recover_interrupted()
+
+
 def _job(job_id: str) -> Job:
     try:
         return store.load(job_id)
@@ -51,12 +65,16 @@ def view(job: Job) -> dict[str, Any]:
     assets = []
     if job.plan:
         for a in job.plan.assets_needed:
-            in_library = job.mode != "voice" and (config.LIBRARY / f"{a.slot}.png").exists()
-            assets.append({**a.model_dump(), "in_library": in_library, "ready": bool(a.file) or in_library})
+            # Every video gets fresh photos: nothing comes from earlier videos (the creator, 2026-11-14).
+            ready = bool(a.file) or (job.mode != "voice" and render.photo_file(job, a.slot, fallback=False) is not None)
+            assets.append({**a.model_dump(), "in_library": False, "ready": ready})
     out["assets"] = assets
     out["missing_assets"] = [a["slot"] for a in assets if not a["ready"]]
     out["templates"] = ["story", "screen"] if job.mode == "voice" else render.available_templates()
     out["limits"] = usage.job_limits(job.id)
+    out["seo"] = seo.load(job.id)
+    out["seo_writing"] = seo.writing(job.id)
+    out["seo_error"] = "" if out["seo"] or out["seo_writing"] else seo.error(job.id)
     return out
 
 
@@ -112,7 +130,8 @@ def create_job(
     if is_voice:  # scene writing and review run through Claude Code
         provider = "claude"
     job = store.save(Job(id=job_id, ratios=wanted, video=info, captions=cues, script=script, provider=provider,
-                         tighten=tighten and not is_voice, style=style if style in planner.styles() else "",
+                         tighten=tighten and not is_voice,
+                         style=style if style in (voice.LOOKS if is_voice else planner.styles()) else "",
                          mode="voice" if is_voice else "talking"))  # type: ignore[arg-type]
     if auto_plan:
         job = pipeline.set_status(job, "planning")
@@ -145,7 +164,8 @@ def replan(job_id: str, body: PlanRequest) -> dict[str, Any]:
     job = _job(job_id)
     if job.status in ("planning", "rendering"):
         raise HTTPException(409, f"job is {job.status}")
-    if body.style is not None and (body.style == "" or body.style in planner.styles()):
+    allowed = voice.LOOKS if job.mode == "voice" else set(planner.styles())
+    if body.style is not None and (body.style == "" or body.style in allowed):
         job.style = body.style
     if body.remember and body.notes.strip():
         (voice.remember if job.mode == "voice" else planner.remember)(body.notes)
@@ -193,12 +213,10 @@ def edit_scene(job_id: str, scene_id: str, patch: ScenePatch) -> dict[str, Any]:
 
 
 @app.post("/jobs/{job_id}/assets/{slot}")
-def upload_asset(job_id: str, slot: str, photo: UploadFile = File(...), save_to_library: bool = True) -> dict[str, Any]:
+def upload_asset(job_id: str, slot: str, photo: UploadFile = File(...)) -> dict[str, Any]:
     job = _job(job_id)
     _editable(job)
     assert job.plan is not None
-    if job.mode == "voice":  # these are one video's screenshots, not reusable portraits
-        save_to_library = False
     slot = slug(slot)
     entry = next((a for a in job.plan.assets_needed if a.slot == slot), None)
     if entry is None:
@@ -214,9 +232,6 @@ def upload_asset(job_id: str, slot: str, photo: UploadFile = File(...), save_to_
         except Exception as e:  # noqa: BLE001
             raise HTTPException(400, f"could not read photo: {e}") from e
     entry.file = f"assets/{slot}.png"
-    if save_to_library:
-        config.LIBRARY.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(jdir / entry.file, config.LIBRARY / f"{slot}.png")
     return view(store.save(job))
 
 
@@ -269,6 +284,29 @@ def start_review(job_id: str, body: ReviewRequest) -> dict[str, Any]:
     return view(job)
 
 
+class SeoRequest(BaseModel):
+    notes: str = ""  # e.g. "more about the auction", "shorter title"
+
+
+@app.post("/jobs/{job_id}/seo")
+def write_seo(job_id: str, body: SeoRequest) -> dict[str, Any]:
+    """(Re)write the YouTube/Instagram title, description and keywords in the background; the app polls."""
+    job = _job(job_id)
+    if not job.captions and not job.script.strip():
+        raise HTTPException(409, "no captions or script to write from")
+    seo.start(job_id, body.notes, force=True)
+    return view(job)
+
+
+@app.get("/jobs/{job_id}/seo.txt")
+def get_seo_text(job_id: str) -> FileResponse:
+    _job(job_id)
+    path = seo.text_path(job_id)
+    if not path.exists():
+        raise HTTPException(404, "no upload copy yet")
+    return FileResponse(path, media_type="text/plain; charset=utf-8", filename=f"{job_id}-youtube-instagram.txt")
+
+
 @app.get("/styles")
 def list_styles() -> list[str]:
     return planner.styles()
@@ -309,14 +347,3 @@ def dashboard_page() -> str:
     return DASHBOARD.read_text(encoding="utf-8")
 
 
-@app.get("/library")
-def list_library() -> list[str]:
-    return sorted(pipeline.library_slots())
-
-
-@app.get("/library/{slot}")
-def get_library_photo(slot: str) -> FileResponse:
-    path = config.LIBRARY / f"{slug(slot)}.png"
-    if not path.exists():
-        raise HTTPException(404, "not in library")
-    return FileResponse(path, media_type="image/png")

@@ -54,6 +54,10 @@ def test_timeline_keeps_voice_in_sync():
     assert all(c["muted"] for c in clips if c["sourceId"] == "video-src")
     assert clips[0]["transition"]["rightId"] == "face-1" and clips[0]["transition"]["preset"].startswith("whip_")
     assert clips[1]["transition"]["preset"] == "zoom_punch"
+    # Every whip runs the same way (no ping-pong), and the film keeps to three join types.
+    presets = {c["transition"]["preset"] for c in clips if "transition" in c}
+    assert {p for p in presets if p.startswith("whip_")} <= {"whip_left"}
+    assert presets <= {"whip_left", "zoom_punch", "flash_zoom"}
     assert project["images"][0]["sourceId"] == "photo-sanju_samson"
     assert project["titles"][0]["text"] == "Sanju Samson"
     captions = [t for t in project["titles"] if t.get("captionGroupId") == "ai-captions"]
@@ -90,7 +94,57 @@ def test_validator_rejects_bad_project(tmp_path):
     assert verdict["ok"] is False and "extra" in verdict["error"]
 
 
-def test_photo_behind_shrinks_face_over_photo():
+def test_photo_behind_puts_the_creator_in_a_ringed_circle():
+    job = _job_with_renders()
+    job.plan.scenes.append(Scene(id="pb", start=9.5, end=12, mode="fullframe", template="photo-behind",
+                                 data={"photo": "sanju_samson", "caption": "Sanju"}))
+    job.plan.scenes = [s for s in job.plan.scenes if s.id != "potm"]
+    project, sources, _, warnings = export.build(store.save(job), "9:16")
+    assert [c["id"] for c in project["clips"]] == ["gfx-intro", "face-1", "gfx-stats", "face-3", "pip-pb"]
+    pip = project["clips"][-1]
+    # The creator's own video, same source time as the voice, shrunk onto the circle: one video stream in preview.
+    assert pip["sourceId"] == export.VIDEO_ID and pip["inUs"] == 9_500_000 and pip["outUs"] == 12_000_000 and pip["muted"]
+    g = pip["geometry"]
+    assert 0.1 <= g["scale"] < 1 and 0 <= g["x"] <= 1 and 0 <= g["y"] <= 1
+    window = next(i for i in project["images"] if i["id"] == "ph-pb")
+    m = window["mask"]
+    assert window["sourceId"] == "photo-sanju_samson" and window["width"] == 1.0
+    assert m["shape"] == "circle" and m["invert"] and m["stroke"] > 0 and m["strokeColor"] == native.RED
+    # The video fills the whole circle (no black inside the ring).
+    w, h = 1080, 1920
+    rx, ry = m["size"] * w / 2 / w, m["size"] * w / 2 / h
+    half = g["scale"] / 2
+    assert g["x"] - half <= m["x"] - rx and g["x"] + half >= m["x"] + rx
+    assert g["y"] - half <= m["y"] - ry and g["y"] + half >= m["y"] + ry
+    assert all(i["sourceId"] != export.VIDEO_ID for i in project["images"])  # no second video stream
+    # Text keeps out of the circle.
+    circle = (m["x"] - rx, m["y"] - ry, m["x"] + rx, m["y"] + ry)
+    for t in project["titles"]:
+        if t["startUs"] < window["endUs"] and window["startUs"] < t["endUs"]:
+            assert not export._hits(export._title_box(t, (w, h)), circle), t["id"]
+
+
+def test_porthole_centres_the_face_and_fills_the_circle():
+    for portrait, canvas in ((True, (1080, 1920)), (False, (1920, 1080))):
+        aspect = canvas[0] / canvas[1]
+        face = (0.3, 0.2, 0.5, 0.4) if portrait else (0.55, 0.15, 0.68, 0.45)
+        g, m = native.porthole(face, portrait, aspect, canvas)
+        cx_face = g["x"] + ((face[0] + face[2]) / 2 - 0.5) * g["scale"]
+        assert abs(cx_face - m["x"]) < 0.02  # face centred horizontally in the circle
+        cy_face = g["y"] + ((face[1] + face[3]) / 2 - 0.5) * g["scale"]
+        assert cy_face < m["y"]  # a little above the centre: room for shoulders
+        g2, _ = native.porthole(None, portrait, aspect, canvas)  # no face found: still a valid framing
+        assert 0.1 <= g2["scale"] <= 4
+        # The circle takes the top corner away from the photo's subject.
+        assert native._circle_side((0.6, 0.1, 0.9, 0.4), portrait, canvas) is True
+        assert native._circle_side((0.1, 0.1, 0.4, 0.4), portrait, canvas) is False
+        assert native._circle_side(None, portrait, canvas) is False
+        _, left = native.porthole(face, portrait, aspect, canvas, left=True)
+        assert left["x"] < 0.5
+
+
+def test_photo_behind_cutout_style_shrinks_face_over_photo(monkeypatch):
+    monkeypatch.setattr(native, "PHOTO_BEHIND", "cutout")
     job = _job_with_renders()
     job.plan.scenes.append(Scene(id="pb", start=9.5, end=12, mode="fullframe", template="photo-behind",
                                  data={"photo": "sanju_samson", "caption": "Sanju"}))
@@ -173,7 +227,8 @@ def _text_job() -> Job:
 def test_text_moments_count_slam_and_punch_in():
     project, sources, _, warnings = export.build(_text_job(), "9:16")
     count = next(t for t in project["titles"] if t["id"] == "st-st")
-    assert count["entrance"]["preset"] == "count_up" and count["counter"]["to"] == 8 and count["text"] == "No. 8"
+    # A small whole number (a rating, a batting position) lands as itself: a count-up would flash wrong values.
+    assert count["entrance"]["preset"] == "slam" and "counter" not in count and count["text"] == "No. 8"
     st = next(c for c in project["clips"] if c["id"] == "bg-st")
     assert st["sourceId"] == "decor-field_portrait"
     tb = [i["id"] for i in project["images"] if i["id"].endswith("-tb")]
@@ -269,7 +324,7 @@ def test_reference_moments(monkeypatch):
     assert {"dc-grid-sp", "sp-sp"} <= {i["id"] for i in project["images"]}
     pills = [t for t in project["titles"] if t["id"].startswith("pl-sp")]
     assert len(pills) == 2 and pills[-1]["decoration"]["background"] == "#E10600"
-    assert any(t["id"] == "ng-nc-0" and t["font"] == "archivo_black" for t in project["titles"])
+    assert any(t["id"] == "ng-nc-0" and t["font"] == native.DISPLAY for t in project["titles"])
     face = next(c for c in project["clips"] if c.get("transition", {}).get("rightId") == "bg-nc")
     assert face["transition"]["preset"] == "flash_zoom"
 
@@ -311,6 +366,7 @@ def test_decorations_become_cached_stills_on_top(monkeypatch):
 
 
 def test_cutout_overlays_use_video_without_audio(monkeypatch):
+    monkeypatch.setattr(native, "PHOTO_BEHIND", "cutout")
     job = _job_with_renders()
     job.plan.scenes = [s for s in job.plan.scenes if s.id != "potm"] + [
         Scene(id="pb", start=9.5, end=12, mode="fullframe", template="photo-behind", data={"photo": "sanju_samson"})]
@@ -362,3 +418,111 @@ def test_two_photo_frames_become_a_duel(monkeypatch):
         else:
             assert a["x"] < b["x"] and a["keys"][0]["x"] < 0.5 < b["keys"][0]["x"]
         assert any(t["id"] == "vs-fr" for t in project["titles"])
+
+
+def test_captions_that_overlap_each_other_still_respect_the_layer_limit():
+    scene = [(0, 1_000_000)] * 7  # a full scene: seven layers at once
+    caps = [{"startUs": 0, "endUs": 600_000}, {"startUs": 500_000, "endUs": 1_000_000}]
+    kept = export._fit_captions(caps, scene)
+    assert export._max_active(scene + [(c["startUs"], c["endUs"]) for c in kept]) <= export.MAX_LAYERS
+    assert len(kept) == 1
+
+
+def _t(tid, y, start=0, end=2_000_000, text="BIG HEADLINE", size=60.0, **extra):
+    return {"id": tid, "text": text, "startUs": start, "endUs": end, "x": 0.5, "y": y, "size": size,
+            "font": "montserrat_black", "wrapWidth": 0.86, "decoration": {"strokeWidth": 3.0}, **extra}
+
+
+def test_lines_of_one_scene_never_sit_on_each_other():
+    kicker, head = _t("kk-s3", 0.30, text="12 DAYS", size=40.0), _t("tx-s3", 0.32, text="THE TRADE WINDOW")
+    export._declutter([kicker, head], [], [], lambda a, b: None, (1080, 1920), None, [])
+    assert not export._hits(export._title_box(kicker, (1080, 1920)), export._title_box(head, (1080, 1920)))
+
+
+def test_text_moves_off_the_creators_face_and_stays_out_of_the_captions():
+    title = _t("tx-s2", 0.32)
+    face = (0.3, 0.2, 0.7, 0.45)
+    warnings = []
+    export._declutter([title], [], [(0, 5_000_000)], lambda a, b: face, (1080, 1920), (0.7, 0.82), warnings)
+    box = export._title_box(title, (1080, 1920))
+    assert not export._hits(box, face) and box[3] <= 0.7 and not warnings
+
+
+def test_two_scenes_on_screen_together_do_not_overlap():
+    a, b = _t("tx-s4", 0.3), _t("tx-s5", 0.31, start=1_000_000)
+    export._declutter([a, b], [], [], lambda x, y: None, (1080, 1920), None, [])
+    assert not export._hits(export._title_box(a, (1080, 1920)), export._title_box(b, (1080, 1920)))
+
+
+def test_captions_come_a_few_words_at_a_time():
+    runs = export._caption_chunks("this is the deal that changes the whole auction", 0, 4_500_000, 4)
+    assert [len(t.split()) for t, _, _ in runs] == [4, 5]
+    assert runs[0][1] == 0 and runs[-1][2] == 4_500_000 and runs[0][2] == runs[1][1]
+
+
+def test_captions_look_like_shorts_captions():
+    style = export.caption_style(True)
+    assert style["font"] == "montserrat_black" and style["decoration"]["strokeWidth"] >= 3
+    assert style["wordStyle"]["pattern"] == "spotlight" and "background" not in style["decoration"]
+
+
+def test_plates_are_tight():
+    from hfpipe import native
+
+    assert native._plate("#FFFFFF")["padding"] <= 8
+
+
+def test_every_cut_in_the_take_changes_the_framing():
+    pieces = export._face_pieces(0, 10_000_000, [], [], [4_000_000, 4_500_000])
+    starts = [p[0] for p in pieces]
+    assert 4_000_000 in starts and 4_500_000 in starts, "a cut is never hidden inside one framing"
+
+
+def _half_job(w: int = 960, h: int = 540) -> Job:
+    """A landscape take edited in the half-screen style: stage moments only, plus one rendered explainer."""
+    job_id = "half1"
+    jdir = store.job_dir(job_id)
+    make_video(jdir / "source.mp4", 12, w, h)
+    make_png(jdir / "assets" / "steve_smith.png", 500, 600)
+    rel = "renders/map-portrait.mp4"
+    make_video(jdir / rel, 3, 270, 480, audio=False)
+    plan = Plan(theme="navy", scenes=[
+        Scene(id="t", start=0, end=3, mode="overlay", template="stage-title",
+              data={"title": "Steve Smith", "sub": "Australia captain", "photo": "steve_smith"}),
+        Scene(id="map", start=4, end=7, mode="fullframe", template="ground-map"),
+        Scene(id="p", start=7, end=10, mode="overlay", template="stage-photos",
+              data={"label": "Banned", "cards": [{"photo": "steve_smith", "name": "Steve Smith", "tag": "12 months", "at": 7.5}]}),
+        Scene(id="h", start=10, end=12, mode="overlay", template="headline", data={"text": "Not allowed here"}),
+    ], assets_needed=[AssetSlot(slot="steve_smith", description="p", file="assets/steve_smith.png")])
+    captions = [Cue(start=0, end=2, text="STEVE SMITH WAS THE CAPTAIN"), Cue(start=7, end=9, text="BANNED FOR A YEAR")]
+    job = Job(id=job_id, video=probe(jdir / "source.mp4"), plan=plan, captions=captions, style="half-screen",
+              renders=[RenderResult(scene_id="map", ratio="9:16", file=rel, status="ok")])
+    return store.save(job)
+
+
+def test_half_screen_keeps_the_creator_in_the_window_all_the_way(monkeypatch):
+    monkeypatch.setattr(export.layout, "track", lambda *a, **k: [(0.5, (0.42, 0.2, 0.58, 0.5))])
+    project, sources, _, warnings = export.build(_half_job(), "9:16")
+    clips = project["clips"]
+    faces = [c for c in clips if c["id"].startswith("face-")]
+    assert faces and all(c["geometry"]["y"] < 0.35 for c in faces)  # up in the window
+    assert all("transition" not in c for c in clips)  # the frame never jumps
+    stage = project["images"][0]
+    assert stage["id"] == "stage-bg" and stage["startUs"] == 0 and stage["endUs"] == sum(c["outUs"] - c["inUs"] for c in clips)
+    assert any(c["id"] == "gfx-map" for c in clips)  # the explainer is framed, not dropped
+    # a full-frame headline is redrawn on the stage, never over the face
+    assert not any("headline" in w for w in warnings) and not any(t["id"].startswith("tp-") for t in project["titles"])
+    assert any(t["id"].startswith("sg-") and t["id"].endswith("-h") for t in project["titles"])
+    caps = [t for t in project["titles"] if t.get("captionGroupId")]
+    assert caps and all(t["y"] < 0.35 and t["font"] == "poppins" for t in caps)  # inside the window
+    assert any(i["id"].startswith("sg-card-") for i in project["images"])
+    # the stage moment held until the next one (no empty stage between 3 s and 4 s)
+    title = next(t for t in project["titles"] if t["id"] == "sg-t1-t")
+    assert title["endUs"] == 4_000_000
+
+
+@needs_validator
+def test_half_screen_bundle_passes_app_validator(monkeypatch):
+    monkeypatch.setattr(export.layout, "track", lambda *a, **k: [(0.5, (0.42, 0.2, 0.58, 0.5))])
+    export.export_bundle(_half_job(), "9:16")
+    export.export_bundle(_half_job(540, 960), "9:16")  # vertical take: the circle

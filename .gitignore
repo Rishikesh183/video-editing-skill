@@ -14,3 +14,4 @@ __pycache__/
 *firebase*.json
 *service-account*.json
 .mp4
+training_videos

@@ -4,16 +4,12 @@ import logging
 import traceback
 from concurrent.futures import ThreadPoolExecutor
 
-from . import config, export, media, planner, render, review, store, tighten, usage, voice
+from . import config, export, media, planner, render, review, seo, store, tighten, usage, voice
 from .plan import align_to_mentions, normalize
 from .models import Job
 
 log = logging.getLogger("hfpipe")
 _worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix="hfpipe")
-
-
-def library_slots() -> list[str]:
-    return [p.stem for p in config.LIBRARY.glob("*.png")] if config.LIBRARY.exists() else []
 
 
 def _fail(job_id: str, exc: BaseException) -> None:
@@ -47,6 +43,7 @@ def prepare(job_id: str) -> None:
             media.match_audio_length(tight)
             removed = sum(c.end - c.start for c in cuts)
             job.captions = tighten.remap_captions(job.captions, cuts)
+            job.cut_points = sorted({round(tighten.remap(c.start, cuts), 3) for c in cuts})
             job.video = media.probe(tight)
             kinds = {k: sum(1 for c in cuts if c.why.startswith(k)) for k in ("retake", "filler")}
             job.tightened = (f"Removed {removed:.1f}s: {len(cuts) - sum(kinds.values())} long pauses, "
@@ -68,11 +65,12 @@ def plan(job_id: str, notes: str = "", fresh: bool = False, provider: str = "", 
             store.save(job)
             return
         with usage.metered(job_id, "plan"):
-            new_plan = planner.plan_job(job, library_slots(), notes, fresh, provider or job.provider, revise)
+            new_plan = planner.plan_job(job, notes, fresh, provider or job.provider, revise)
         new_plan = normalize(align_to_mentions(new_plan, job.captions), job.video.duration_us / 1e6)
         job = store.load(job_id)
         job.plan, job.status, job.error = new_plan, "planned", ""
         job.renders, job.exports = [], {}
+        job.review = None  # a new plan earns one fresh look after its first render
         store.save(job)
     except Exception as e:  # noqa: BLE001 - surfaced to the client via job.error
         _fail(job_id, e)
@@ -83,6 +81,8 @@ def render_and_export(job_id: str) -> None:
         prepare(job_id)
         job = store.load(job_id)
         assert job.plan is not None
+        if job.provider == "claude":  # upload copy (title, description, caption) is written while the video renders
+            seo.start(job_id)
         if job.mode == "voice":
             with usage.metered(job_id, "make"):
                 voice.produce(job_id)
@@ -112,6 +112,10 @@ def render_and_review(job_id: str) -> None:
     render_and_export(job_id)
     job = store.load(job_id)
     if job.mode == "voice" or job.status != "rendered" or job.provider != "claude":  # voice videos review inside produce
+        return
+    if job.review is not None:  # already looked at this plan: rendering again after adding photos must not loop
+        return
+    if not config.AUTO_REVIEW:  # off until the fix round stops re-planning: "Review & fix on PC" runs it on demand
         return
     review_job(job_id, True)
     job = store.load(job_id)

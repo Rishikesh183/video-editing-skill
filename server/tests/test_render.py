@@ -38,13 +38,12 @@ def test_render_skips_without_spending_work():
     assert render.render_scene(_job(native), native, "9:16").status == "skipped"
 
 
-def test_photo_prefers_job_upload_over_library(data_dir):
-    (config.LIBRARY).mkdir(parents=True)
-    (config.LIBRARY / "sanju_samson.png").write_bytes(b"lib")
+def test_photos_never_come_from_earlier_videos(data_dir):
+    (data_dir / "library").mkdir(parents=True)  # the old shared library is ignored even if it comes back
+    (data_dir / "library" / "sanju_samson.png").write_bytes(b"lib")
     scene = Scene(id="s1", start=0, end=3, mode="overlay", template="photo-overlay")
     job = _job(scene)
-    assert render.photo_file(job, "sanju_samson") == config.LIBRARY / "sanju_samson.png"
-    assert render.photo_file(job, "nobody") is None
+    assert render.photo_file(job, "sanju_samson") is None
 
 
 def test_claude_cmd_shim_resolves_to_real_binary(tmp_path, monkeypatch):
@@ -110,3 +109,22 @@ def test_hero_scene_cues():
     assert "boom" in [c[1] for c in vs]
     ks = cues.cues("kinetic-statement", {"text": "a b c", "highlight": "c"}, 5)
     assert [c[1] for c in ks].count("tick") == 3 and ks[-1][1] == "impact"
+
+
+def test_two_delayed_sounds_finish_under_a_short_scene(tmp_path):
+    """ffmpeg 9 hung forever on this exact mix when the pad after it had no length."""
+    import subprocess
+    import time
+
+    from hfpipe import config, sfx
+
+    video = tmp_path / "raw.mp4"
+    subprocess.run([config.tool("ffmpeg"), "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc=d=3:r=30:s=320x240",
+                    "-c:v", "libx264", "-pix_fmt", "yuv420p", str(video)], check=True)
+    dest = tmp_path / "out.mp4"
+    started = time.monotonic()
+    sfx.finish(video, [(0.0, "soft_click", 0.385), (2.0, "impact", 0.7)], 3.0, dest)
+    assert time.monotonic() - started < 30
+    probe = subprocess.run([config.tool("ffprobe"), "-v", "error", "-select_streams", "a", "-show_entries", "stream=duration",
+                            "-of", "csv=p=0", str(dest)], capture_output=True, text=True, check=True)
+    assert 2.5 < float(probe.stdout.strip()) <= 3.1

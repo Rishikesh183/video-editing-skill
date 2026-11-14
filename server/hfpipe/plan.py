@@ -1,6 +1,7 @@
 """Plan cleanup: clamp, de-overlap and snap scenes so the exported timeline is contiguous."""
 
 import re
+from collections.abc import Callable
 from difflib import SequenceMatcher
 
 from .models import AssetSlot, Cue, Plan, Scene
@@ -55,34 +56,135 @@ def normalize(plan: Plan, duration: float) -> Plan:
         if isinstance(s.data.get("photo"), str):
             s.data["photo"] = slug(s.data["photo"])
     assets = [a.model_copy(update={"slot": slug(a.slot)}) for a in plan.assets_needed]
-    # Every photo a scene uses gets a slot, so the app can ask for it (or show it as already in the library).
-    known = {a.slot for a in assets}
-    for scene in used:
-        for slot in scene_photo_slots(scene):
-            if slot not in known:
-                known.add(slot)
-                assets.append(AssetSlot(slot=slot, description=f"Photo for {slot.replace('_', ' ')} (used in {scene.template})"))
-    return Plan(story=plan.story, scenes=used, assets_needed=assets)
+    split_cutouts(used)
+    limit_reuse(used)
+    return Plan(story=plan.story, theme=plan.theme, scenes=used, assets_needed=photo_requests(used, assets))
+
+
+_SINGLE = ("photo", "bg_photo", "logo")
+_LISTS = ("photos", "players", "cutouts", "images")
 
 
 def scene_photo_slots(scene: Scene) -> list[str]:
     """Photo slot names a scene refers to, across every template's fields."""
-    d, found = scene.data, []
-    for key in ("photo", "bg_photo"):
+    found: list[str] = []
+
+    def note(key: str, slot: str) -> str:
+        found.append(slot)
+        return slot
+
+    _map_slots(scene.model_copy(deep=True), note)
+    return found
+
+
+def _map_slots(scene: Scene, fn: Callable[[str, str], str]) -> None:
+    """Calls fn(field, slot) for every photo slot a scene names and stores what it returns (slot names get slugged)."""
+    d = scene.data
+    for key in _SINGLE:
         if isinstance(d.get(key), str) and d[key].strip():
-            found.append(d[key])
-    for key in ("photos", "players"):
+            d[key] = fn(key, slug(d[key]))
+    for key in _LISTS:
         if isinstance(d.get(key), list):
-            found += [v for v in d[key] if isinstance(v, str) and v.strip()]
+            d[key] = [fn(key, slug(v)) if isinstance(v, str) and v.strip() else v for v in d[key]]
     for card in d.get("cards") or []:
-        if isinstance(card, dict) and isinstance(card.get("photo"), str):
-            found.append(card["photo"])
-    return [slug(v) for v in found]
+        if isinstance(card, dict) and isinstance(card.get("photo"), str) and card["photo"].strip():
+            card["photo"] = fn("cards", slug(card["photo"]))
+
+
+# ---- photo requests: cut-outs get their own slot, and no picture shows more than twice -------------------------
+
+MAX_PHOTO_USES = 2  # the creator (2026-11-10): an image needed 3 times must not be the same one every time
+CUTOUT = "_cutout"
+_ALT = re.compile(r"_alt\d+$")
+# Templates that show their "photo" with the background removed (a cut-out), not as a picture.
+CUTOUT_PHOTO = {"player-cutout", "qa-choice", "qa-reveal", "stat-board", "stage-title", "stage-quote"}
+
+
+def is_cutout_use(scene: Scene, key: str) -> bool:
+    return key in ("players", "cutouts") or (key == "photo" and scene.template in CUTOUT_PHOTO)
+
+
+def split_cutouts(scenes: list[Scene]) -> None:
+    """A cut-out is its own request ("<slot>_cutout"), so the creator can hand over a ready transparent PNG; a
+    full-frame photo of the same player stays a normal photo slot. Without the upload, the server cuts the plain
+    photo out itself (render.photo_file falls back)."""
+    for scene in scenes:
+        _map_slots(scene, lambda key, slot, scene=scene: slot + CUTOUT if is_cutout_use(scene, key)
+                   and CUTOUT not in slot else slot)
+
+
+def limit_reuse(scenes: list[Scene], uses: int = MAX_PHOTO_USES) -> None:
+    """The third scene that wants the same picture gets "<slot>_alt2" instead (a different photo of the same subject),
+    the fifth "<slot>_alt3", and so on. Logos are exempt. One scene naming a slot twice counts once."""
+    count: dict[str, int] = {}
+    for scene in sorted(scenes, key=lambda s: s.start):
+        here: dict[str, str] = {}
+
+        def pick(key: str, slot: str) -> str:
+            if key == "logo":
+                return slot
+            if slot not in here:
+                base, new, n = _ALT.sub("", slot), slot, 1
+                while count.get(new, 0) >= uses:
+                    n += 1
+                    new = f"{base}_alt{n}"
+                count[new] = count.get(new, 0) + 1
+                here[slot] = new
+            return here[slot]
+
+        _map_slots(scene, pick)
+
+
+def fallback_slot(slot: str) -> str | None:
+    """The slot whose photo stands in when this one was never uploaded: x_cutout_alt2 -> x_cutout -> x."""
+    if _ALT.search(slot):
+        return _ALT.sub("", slot)
+    if slot.endswith(CUTOUT) and len(slot) > len(CUTOUT):
+        return slot[: -len(CUTOUT)]
+    return None
+
+
+def _subject(slot: str) -> str:
+    base = slot
+    while (up := fallback_slot(base)) is not None:
+        base = up
+    return base.replace("_", " ")
+
+
+def photo_requests(scenes: list[Scene], assets: list[AssetSlot]) -> list[AssetSlot]:
+    """The photo list the app shows: every slot a scene uses (planner wording kept), cut-outs and second photos
+    explained, and slots no scene uses any more dropped once something replaced them."""
+    by_slot = {a.slot: a for a in assets}
+    used: dict[str, str] = {}  # slot -> first template using it
+    for scene in scenes:
+        for slot in scene_photo_slots(scene):
+            used.setdefault(slot, scene.template)
+    out: list[AssetSlot] = []
+    for slot, template in used.items():
+        cut = CUTOUT in slot
+        entry = by_slot.get(slot)
+        if entry is not None:
+            out.append(entry.model_copy(update={"cutout": cut}))
+            continue
+        root, have = slot, None
+        while have is None and (root := fallback_slot(root)) is not None:
+            have = by_slot.get(root)
+        spec = have.description if have else f"Photo for {_subject(slot)} (used in {template})"
+        if _ALT.search(slot):
+            spec = f"A DIFFERENT picture of {_subject(slot)} (this video already shows the first one twice). {spec}"
+        if cut:
+            spec = (f"CUT-OUT: {_subject(slot)} with the background removed (transparent PNG, the person only). {spec} "
+                    "Skip it and the server cuts the plain photo out itself.")
+        out.append(AssetSlot(slot=slot, description=spec, cutout=cut))
+    replaced = {up for u in used if (up := fallback_slot(u)) is not None}
+    out += [a for a in assets if a.slot not in used and a.slot not in replaced]
+    return out
 
 
 # Words in photo slots and names that are not the subject itself.
 _GENERIC = {"team", "test", "photo", "player", "players", "celebration", "celebrating", "night", "stadium", "ground",
-            "win", "wins", "match", "series", "clash", "the", "and", "with", "bg", "now", "then", "ipl", "odi", "t20"}
+            "win", "wins", "match", "series", "clash", "the", "and", "with", "bg", "now", "then", "ipl", "odi", "t20",
+            "cutout"}
 
 
 def _subjects(scene: Scene) -> set[str]:
@@ -129,6 +231,10 @@ def align_to_mentions(plan: Plan, captions: list[Cue], before: float = 4.0, afte
         end = max(start + length, min(max(c.end for c in hits), start + length + 3.0))
         same_mode = [s for s in scenes if s is not scene and s.mode == scene.mode == "fullframe"]
         prev_end = max((s.end for s in same_mode if s.start < scene.start), default=0.0)
+        # Never slide back into a moment the planner put before this one (a hook headline on the face would be
+        # swallowed and dropped): earlier scenes that ended by this one's planned start stay whole.
+        prev_end = max([prev_end] + [s.end for s in scenes if s is not scene and s.start < scene.start
+                                     and s.end <= scene.start + 0.05])
         next_start = min((s.start for s in same_mode if s.start > scene.start), default=end)
         start, end = max(start, prev_end), min(end, next_start)
         if end - start >= min_len:
@@ -145,6 +251,26 @@ def align_to_mentions(plan: Plan, captions: list[Cue], before: float = 4.0, afte
                 else:
                     over_i = scenes.index(over)
                     scenes[over_i] = over.model_copy(update={"start": full.end})
+            elif over.mode == "overlay" and over.start < full.start < over.end:
+                # the overlay began first: it ends where the full-screen moment starts (or waits until after it)
+                over_i = scenes.index(over)
+                if full.start - over.start >= min_len:
+                    scenes[over_i] = over.model_copy(update={"end": full.start})
+                else:
+                    scenes[over_i] = over.model_copy(update={"start": full.end})
         scenes[i] = full
     scenes = [s for s in scenes if s.end - s.start >= 0.5]
+    return close_board_gaps(plan.model_copy(update={"scenes": scenes}))
+
+
+def close_board_gaps(plan: Plan, gap: float = 3.0) -> Plan:
+    """Stat boards run back to back like pages: a short stretch of face between two boards is a flicker, so the
+    earlier board stays up until the next one."""
+    scenes = sorted(plan.scenes, key=lambda s: s.start)
+    for i, scene in enumerate(scenes):
+        if scene.template != "stat-board":
+            continue
+        nxt = scenes[i + 1] if i + 1 < len(scenes) else None
+        if nxt is not None and nxt.template == "stat-board" and 0 < nxt.start - scene.end <= gap:
+            scenes[i] = scene.model_copy(update={"end": nxt.start})
     return plan.model_copy(update={"scenes": scenes})

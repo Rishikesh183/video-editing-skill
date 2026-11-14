@@ -74,6 +74,11 @@ for i, clip in enumerate(project["clips"]):
         dx, dy = (keys[-1].get("x", 0.5) - 0.5, keys[-1].get("y", 0.5) - 0.5) if keys else (0, 0)
         if dx or dy:  # moved shot (split screen): shift inside a black frame
             punch += f",pad={2 * W}:{2 * H}:{W // 2}:{H // 2},crop={W}:{H}:{round(W / 2 - dx * W)}:{round(H / 2 - dy * H)}"
+        geo = clip.get("geometry")
+        if geo:  # shrunk and moved (the speaking circle): scale, then place on a 3x canvas and cut the middle out
+            sw, sh = round(W * geo.get("scale", 1.0) / 2) * 2, round(H * geo.get("scale", 1.0) / 2) * 2
+            px, py = round(W + geo.get("x", 0.5) * W - sw / 2), round(H + geo.get("y", 0.5) * H - sh / 2)
+            punch += f",scale={sw}:{sh},pad={3 * W}:{3 * H}:{px}:{py},crop={W}:{H}:{W}:{H}"
         graph.append(f"[{n}:v]trim={sec(clip['inUs']):.3f}:{sec(clip['outUs']):.3f},setpts=PTS-STARTPTS,fps={FPS},{fit}{punch},setsar=1{blur},format=yuv420p[v{i}]")
         if src["hasAudio"] and not clip.get("muted"):
             graph.append(f"[{n}:a]atrim={sec(clip['inUs']):.3f}:{sec(clip['outUs']):.3f},asetpts=PTS-STARTPTS,"
@@ -82,6 +87,33 @@ for i, clip in enumerate(project["clips"]):
     segs.append(f"[v{i}]")
     t += length
 graph.append(f"{''.join(segs)}concat=n={len(segs)}:v=1:a=0[base]")
+
+def circle_window(path: Path, layer: dict, width: int, out: Path) -> Path:
+    """The app's baked round window / porthole: crop, scale to the layer width, cut the circle, draw the ring."""
+    from PIL import Image, ImageDraw
+
+    m, c = layer["mask"], layer.get("crop") or {}
+    with Image.open(path) as im:
+        im = im.convert("RGBA")
+        iw, ih = im.size
+        im = im.crop((round(c.get("left", 0) * iw), round(c.get("top", 0) * ih),
+                      round(iw * (1 - c.get("right", 0))), round(ih * (1 - c.get("bottom", 0)))))
+        im = im.resize((width, max(2, round(im.height * width / im.width))))
+    w, h = im.size
+    cx, cy, r = m["x"] * w, m["y"] * h, min(w, h) * m["size"] / 2
+    hole = Image.new("L", (w, h), 0)
+    ImageDraw.Draw(hole).ellipse((cx - r, cy - r, cx + r, cy + r), fill=255)
+    alpha = im.getchannel("A")
+    im.putalpha(Image.eval(hole, lambda v: 255 - v) if m.get("invert") else hole)
+    if not m.get("invert"):
+        im.putalpha(Image.composite(alpha, Image.new("L", (w, h), 0), hole))
+    ring = m.get("stroke", 0) * H / 720 * w / (W * layer["width"])
+    if ring > 0:
+        rr = r + ring if m.get("invert") else r  # PIL draws the outline inward from the box
+        ImageDraw.Draw(im).ellipse((cx - rr, cy - rr, cx + rr, cy + rr), outline=m.get("strokeColor", "#FFFFFF"), width=max(1, round(ring)))
+    im.save(out)
+    return out
+
 
 last = "base"
 skip = tuple(x for x in args.skip.split(",") if x)
@@ -104,7 +136,10 @@ for j, layer in enumerate(l for l in project["images"] if not (skip and l["id"].
         n = add_input(render.cutout_file(still), end - start)
         graph.append(f"[{n}:v]scale={width}:-2,format=rgba,setpts=PTS-STARTPTS+{start:.3f}/TB[o{j}]")
     elif src["mime"].startswith("image/"):
-        n = add_input(work / src["path"], end - start)
+        picture = work / src["path"]
+        if (layer.get("mask") or {}).get("shape") == "circle":
+            picture = circle_window(picture, layer, width, work / f"win{j}.png")
+        n = add_input(picture, end - start)
         rot = layer.get("rotation", 0.0)
         turn = f",format=rgba,rotate={rot}*PI/180:ow=rotw({rot}*PI/180):oh=roth({rot}*PI/180):c=none" if rot else ""
         graph.append(f"[{n}:v]scale={stretched}:'trunc(ih*{width}/iw/2)*2'{turn},setpts=PTS-STARTPTS+{start:.3f}/TB[o{j}]")
@@ -117,8 +152,9 @@ for j, layer in enumerate(l for l in project["images"] if not (skip and l["id"].
 
 # Titles other than captions (name tags, punch text, labels), drawn plainly in their own font (bold).
 FONTS = {"poppins": ("Montserrat.ttf", 0.62, -6), "anton": ("Anton-Regular.ttf", 0.45, -3), "archivo_black": ("ArchivoBlack-Regular.ttf", 0.7, -6),
-         "montserrat": ("Montserrat.ttf", 0.66, -6), "inter": ("Inter.ttf", 0.62, -6),
-         "barlow_condensed": ("BarlowCondensed-Bold.ttf", 0.42, -6)}
+         "montserrat": ("Montserrat.ttf", 0.66, -8), "inter": ("Inter.ttf", 0.62, -6),
+         "barlow_condensed": ("BarlowCondensed-Bold.ttf", 0.42, -16), "montserrat_black": ("Montserrat.ttf", 0.7, -8)}
+WEIGHT = {"montserrat_black": 900}  # the app's weight for each variable font; bold (700) otherwise
 
 
 def font_file(font_id: str) -> tuple[str, float, int]:
@@ -132,17 +168,19 @@ def font_file(font_id: str) -> tuple[str, float, int]:
 
             tt = TTFont(src)
             if "fvar" in tt:
-                tt = instancer.instantiateVariableFont(tt, {"wght": 700})
+                tt = instancer.instantiateVariableFont(tt, {"wght": WEIGHT.get(font_id, 700)})
             tt.save(dest)
         except ImportError:
             dest.write_bytes(src.read_bytes())
     return dest.name, em, spacing
 
 
-def wrap(text: str, per_line: int) -> str:
+def wrap(text: str, per_line: int, measure=None, max_px: float = 0) -> str:
+    """Greedy word wrap: by measured pixels when `measure` is given (as the app's StaticLayout), else by letters."""
     lines, line = [], ""
     for word in text.split():
-        if line and len(line) + 1 + len(word) > per_line:
+        trial = f"{line} {word}"
+        if line and (measure(trial) > max_px if measure else len(line) + 1 + len(word) > per_line):
             lines.append(line)
             line = word
         else:
@@ -160,8 +198,17 @@ for title in (x for x in project["titles"] if args.captions or not x.get("captio
     fname, em, spacing = font_file(title.get("font", "anton"))
     per_line = max(4, int(W * (title.get("wrapWidth") or 0.85) / (size * em)))
     deco = title.get("decoration", {})
+    try:
+        from PIL import ImageFont
+        _pil = ImageFont.truetype(str(work / fname), size)
+        measure = lambda t, f=_pil: f.getlength(t)  # noqa: E731
+    except Exception:  # noqa: BLE001 - fall back to the letter estimate
+        measure = None
+    pad_px = 2 * (6 + (float(deco.get("padding", 0)) + float(deco.get("strokeWidth", 0))
+                       + (float(title.get("wordStyle", {}).get("padding", 0)) if title.get("wordStyle", {}).get("pattern") == "spotlight" else 0)) * H / 720)
+    max_px = W * (title.get("wrapWidth") or 0.85) - pad_px
     box = deco.get("background")
-    style = f":box=1:boxcolor=0x{box.lstrip('#')}@{deco.get('backgroundOpacity', 0.85)}:boxborderw=14" if box else ""
+    style = f":box=1:boxcolor=0x{box.lstrip('#')}@{deco.get('backgroundOpacity', 0.85)}:boxborderw={round(6 + float(deco.get('padding', 0)) * H / 720)}" if box else ""
     stroke = deco.get("strokeWidth", 0)
     style += f":borderw={max(1, round(stroke * H / 720))}:bordercolor=0x{deco.get('strokeColor', '#000000').lstrip('#')}" if stroke else ""
     ts, te = sec(title["startUs"]), sec(title["endUs"])
@@ -170,15 +217,17 @@ for title in (x for x in project["titles"] if args.captions or not x.get("captio
     d = min(d, (te - ts) / 2)
     ease = f"(1-pow(1-clip((t-{ts:.3f})/{d:.3f},0,1),3))"
     dx, dy = SLIDES.get(preset, (0, 0))
-    x = f"{title['x'] * W:.0f}-tw/2" + (f"+(1-{ease})*{dx * W:.0f}" if dx else "")
+    left = title.get("alignment") == "left" and title.get("wrapWidth")
+    anchor = f"{(title['x'] - title['wrapWidth'] / 2) * W + pad_px / 2:.0f}" if left else f"{title['x'] * W:.0f}-tw/2"
+    x = anchor + (f"+(1-{ease})*{dx * W:.0f}" if dx else "")
     y = f"{title['y'] * H:.0f}-th/2" + (f"+(1-{ease})*{dy * H:.0f}" if dy else "")
     alpha = f":alpha='{ease}'" if preset not in ("none", "typewriter", "word_reveal", "count_up") else ""
 
     def draw(body: str, a: float, b: float, fade: bool = True) -> None:
         global last, n_text
-        (work / f"t{n_text}.txt").write_text(wrap(body, per_line), encoding="utf-8")
+        (work / f"t{n_text}.txt").write_text(wrap(body, per_line, measure, max_px), encoding="utf-8")
         graph.append(f"[{last}]drawtext=fontfile={fname}:textfile=t{n_text}.txt:expansion=none:fontsize={size}:fontcolor={title.get('color', '#FFFFFF')}"
-                     f":line_spacing={size // spacing}:text_align=C{style}:x='{x}':y='{y}'{alpha if fade else ''}"
+                     f":line_spacing={size // spacing}:text_align={'L' if left else 'C'}{style}:x='{x}':y='{y}'{alpha if fade else ''}"
                      f":enable='between(t,{a:.3f},{b:.3f})'[tx{n_text}]")
         last = f"tx{n_text}"
         n_text += 1
@@ -212,7 +261,9 @@ graph.append(f"{''.join(audio)}amix=inputs={len(audio)}:normalize=0,atrim=0:{sec
 cmd = [config.tool("ffmpeg"), "-v", "error", "-y"]
 for opts in inputs:
     cmd += opts
-cmd += ["-filter_complex", ";".join(graph), "-map", f"[{last}]", "-map", "[aout]",
+# A busy edit's graph runs past Windows' 32,767-character command line, so ffmpeg reads it from a file.
+(work / "filter.txt").write_text(";".join(graph), encoding="utf-8")
+cmd += ["-/filter_complex", "filter.txt", "-map", f"[{last}]", "-map", "[aout]",
         "-c:v", "libx264", "-preset", "veryfast", "-crf", args.crf, "-c:a", "aac", "-b:a", "192k", "-ac", "2", "-ar", "48000", "-disposition:a:0", "default", "-movflags", "+faststart", "-t", f"{sec(t):.3f}", str(out.resolve())]
 subprocess.run(cmd, check=True, cwd=work)  # relative font/text paths avoid drive-colon escaping
 print(out)

@@ -54,6 +54,7 @@ class AssetSlot(BaseModel):
     slot: str
     description: str
     file: str | None = None  # path relative to the job dir once supplied
+    cutout: bool = False  # shown with the background removed: the creator can send a ready transparent PNG
 
 
 class Plan(BaseModel):
@@ -86,6 +87,7 @@ class Job(BaseModel):
     provider: str = "claude"  # planner used for this job: "claude" (Claude Code) or "codex" (ChatGPT)
     tighten: bool = False  # cut long pauses and retakes before planning (see tighten.py)
     tightened: str = ""  # what tightening removed, for the app (empty until it ran)
+    cut_points: list[float] = Field(default_factory=list)  # seconds on the tightened take where something was cut
     review: dict | None = None  # last self-review: {summary, edit_issues, photo_issues, round}
     style: str = ""  # planner/styles/<style>.md to follow; empty = the house style
     mode: Literal["talking", "voice"] = "talking"  # voice = a voice recording only; the whole picture is generated

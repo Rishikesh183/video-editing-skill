@@ -20,7 +20,10 @@ These already exist, do not recreate them: <html>, <head>, #root, #scene, gsap, 
 final fade-out and `tl.seek(0)`. Scenes start on a plain themed ground, so add your own objects on it.
 
 Kit CSS classes: .abs (absolute), .head (display font, caps), .mono, .accent, .accent2, .muted, .panel (card),
-.plate (accent box with --accent-ink text), .stripes (accent/dark hazard bars), .band (a long diagonal tape:
+.plate (accent box with --accent-ink text), .stripes (accent/dark hazard bars), .bleed (full-bleed photo with
+type-safe shading: put an img inside), .card-photo (rounded photo card: put an img inside), .kicker (small spaced
+caps with a dash), .headline (display caps), .giant (huge number), .tile (stat tile: .v value + .l label; .hot, .low),
+.pill (.low), .track + .bar (.muted) for bar comparisons, .credit (tiny photo credit), .band (a long diagonal tape:
 position it and put repeated text in a span), .chip (pill; add .ok .no .warn for verdict colours; .dot and .t
 inside), .grain, .vignette, svg.wires (a full-canvas svg for connector paths).
 Theme colours are CSS variables: --bg --panel --panel-hi --line --accent --accent-ink --accent2 --ink --muted
@@ -39,13 +42,31 @@ KIT.slide(tl, sel, at, x?, y?)                     slides in from an offset
 KIT.wire(tl, "#path", at, duration?)               draws an svg path
 KIT.lit(tl, sel, at) / KIT.dim(tl, sel, at)        lights a panel with the accent, or dims it again
 KIT.count(tl, "#id", from, to, at, duration, fmt?) number or timecode driven by the timeline
+KIT.push(tl, sel, at, duration, zoom?, x?)         slow camera push on a photo (Ken Burns)
+KIT.bar(tl, ".bar", at, fraction, duration?)       grows a bar (inside a .track) to a fraction of its width
 Plain GSAP works too: tl.to, tl.from, tl.set.
 
 ## Motion
 Arrivals use expo.out or power4.out, 0.3-0.6 s. Text lands and then holds still. A diagram grows one part per
-spoken phrase. After the last element lands, keep something alive with a slow drift or a highlight moving between
-parts; never leave a long dead frame. Long scenes should dim what was just explained and light the next part.
+spoken phrase. Long scenes should dim what was just explained and light the next part.
 Nothing important in the last 0.4 s, which fade out.
+- No idle wobble: no breathing, floating, pulsing or looping drift to fill time. It reads as "the video is waiting".
+  If the scene has seconds left after the last arrival, hold parts back and reveal them on later words, step a
+  highlight from part to part as the voice names them, or let a counter or progress bar advance. Pause at any
+  second: something meaningful should be landing or moving with intent.
+- Put 0.3-0.75 s of stillness between an action and its result (the bar fills, a beat, then the number stamps).
+- One direction for the scene: things that slide in all travel the same way (default: from the right, moving left).
+  Use upward motion only for a conclusion rising above what came before. Never ping-pong directions.
+- Swapping one headline for the next inside a scene: the old one grows to 1.2x and fades out in 0.2 s (power3.in),
+  the new one grows from 0.75x to 1x in 0.5 s (expo.out). Both grow, so the push reads as one camera move.
+  Sliding swaps travel about 12% of the frame, not fully off screen.
+- Similar elements share one ease and duration. A single entrance lasts at most 0.8 s; a whole stagger at most
+  0.5 s. Exits are quicker than entrances (about 75%). back.out(1.4-1.7) is the most overshoot allowed; never
+  bounce or elastic eases.
+- Move with transforms: x, y, scale, scaleX/scaleY (set transformOrigin for bars), rotation and opacity. Do not
+  tween width, height, left, top, margin or padding.
+- Place every tween with the position parameter (an absolute time in seconds, or "<" / ">" relative to the
+  previous one), not delay. Only one tween per property per element at a time.
 
 ## Rules that prevent broken renders
 - No Date.now, Math.random, timers, requestAnimationFrame, fetch or tl.call. Callbacks do not fire during render.

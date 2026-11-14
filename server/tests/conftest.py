@@ -10,11 +10,14 @@ from hfpipe import config, usage
 def data_dir(tmp_path, monkeypatch):
     monkeypatch.setattr(config, "DATA", tmp_path)
     monkeypatch.setattr(config, "JOBS", tmp_path / "jobs")
-    monkeypatch.setattr(config, "LIBRARY", tmp_path / "library")
     monkeypatch.setattr(config, "USAGE_DB", tmp_path / "usage.db")
     monkeypatch.setattr(config, "RENDER_CACHE", tmp_path / "render-cache")
     monkeypatch.setattr(config, "API_TOKEN", "")
     monkeypatch.setattr(usage, "reading", lambda: None)  # would call Claude
+    from hfpipe import export
+    monkeypatch.setattr(export, "photo_subject", lambda photo: None)  # would run background removal
+    from hfpipe import seo
+    monkeypatch.setattr(seo, "start", lambda *a, **k: False)  # would call Claude in the background
     return tmp_path
 
 

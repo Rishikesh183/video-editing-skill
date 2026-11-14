@@ -49,15 +49,15 @@ REVISE = """This is a REVISION of the creator's current plan (JSON below). Keep 
 photos and wording unless something is wrong or the notes ask for a change. Fix: wrong or repeated photos
 (each side/person gets their own photo), visuals that start before the subject is named or end while it is
 still being discussed, text that is too long, and anything the notes mention. Output the FULL revised plan,
-including unchanged scenes with their same ids, and update "story" with what you changed and why."""
+including unchanged scenes with their same ids, and update "story" with what you changed and why.
+Keep every photo slot name exactly as it is unless that photo is reported wrong: a renamed slot throws away the photo
+the creator already picked and makes them pick it again."""
 
 
-def build_input(job: Job, library_slots: list[str], notes: str = "", current: Plan | None = None) -> str:
+def build_input(job: Job, notes: str = "", current: Plan | None = None) -> str:
     parts = [f"Video duration: {job.video.duration_us / 1e6:.1f}s.", "Captions:", to_srt(job.captions)]
     if job.script.strip():
         parts += ["Creator's script (Telugu-English):", job.script.strip()]
-    if library_slots:
-        parts.append("Photos already in the library (reuse these exact slot names): " + ", ".join(sorted(library_slots)))
     if notes.strip():
         parts.append("Creator's notes for this plan: " + notes.strip())
     if current is not None and current.scenes:
@@ -70,9 +70,9 @@ def run_claude(prompt_input: str, style: str = "") -> dict[str, Any]:
     schema = (config.PLANNER_DIR / "plan.schema.json").read_text(encoding="utf-8")
     cmd = [
         config.claude_executable(), "-p", "Think hard, like a senior cricket video editor, then plan the graphics for this video.",
-        "--model", config.PLANNER_MODEL,
+        "--model", config.PLANNER_MODEL, *config.thinking(),
         "--tools", "",
-        "--system-prompt", system,
+        "--system-prompt-file", "system.md",  # a file: lessons grow, and Windows caps a command line at 32,767 characters
         "--json-schema", schema,
         "--output-format", "json",
         "--strict-mcp-config", "--disable-slash-commands", "--no-session-persistence",
@@ -80,7 +80,8 @@ def run_claude(prompt_input: str, style: str = "") -> dict[str, Any]:
     ]
     # Run outside the project tree so no CLAUDE.md or project settings are loaded into the call.
     with tempfile.TemporaryDirectory(prefix="hf-plan-") as cwd:
-        proc = subprocess.run(cmd, input=prompt_input, capture_output=True, text=True, encoding="utf-8", cwd=cwd, timeout=600)
+        (Path(cwd) / "system.md").write_text(system, encoding="utf-8")
+        proc = subprocess.run(cmd, input=prompt_input, capture_output=True, text=True, encoding="utf-8", cwd=cwd, timeout=1500)
     if proc.returncode != 0:
         raise PlannerError(f"claude exited {proc.returncode}: {(proc.stderr or proc.stdout)[-800:]}")
     try:
@@ -176,12 +177,12 @@ def _cache_key(prompt_input: str, provider: str = "claude", style: str = "") -> 
     return hashlib.sha256("\x00".join(parts).encode()).hexdigest()[:32]
 
 
-def plan_job(job: Job, library_slots: list[str], notes: str = "", fresh: bool = False, provider: str = "",
+def plan_job(job: Job, notes: str = "", fresh: bool = False, provider: str = "",
              revise: bool = False) -> Plan:
     """Plans via the chosen provider, reusing a cached answer for identical inputs unless `fresh` is set.
     With `revise`, the job's current plan is the starting point and only what needs fixing changes."""
     provider = provider if provider in config.PROVIDERS else config.PLANNER_PROVIDER
-    prompt_input = build_input(job, library_slots, notes, job.plan if revise else None)
+    prompt_input = build_input(job, notes, job.plan if revise else None)
     cache = config.DATA / "plan-cache" / f"{_cache_key(prompt_input, provider, job.style)}.json"
     if cache.exists() and not fresh:
         result = json.loads(cache.read_text(encoding="utf-8"))

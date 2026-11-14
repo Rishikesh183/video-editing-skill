@@ -147,6 +147,11 @@ def pulse(seconds: float, dest: Path) -> Path:
     return dest
 
 
+def mix_timeout(duration: float) -> float:
+    """Seconds a mix may take: far beyond a healthy run (well under a second per second of audio), short of forever."""
+    return 120 + duration * 10
+
+
 def bed(cues: list[Cue], duration: float, dest: Path) -> Path:
     """Mix many cues into one WAV the length of the edit (used when the app's audio-item limit is hit)."""
     sfx_dir = library()
@@ -159,7 +164,7 @@ def bed(cues: list[Cue], duration: float, dest: Path) -> Path:
     mix = "[0:a]" + "".join(f"[a{i}]" for i in range(len(cues)))
     graph = ";".join(parts + [f"{mix}amix=inputs={len(cues) + 1}:normalize=0,atrim=0:{duration:.3f}[out]"])
     subprocess.run(cmd + ["-filter_complex", graph, "-map", "[out]", "-ar", "48000", "-ac", "2", str(dest)],
-                   check=True, capture_output=True)
+                   check=True, capture_output=True, timeout=mix_timeout(duration))
     return dest
 
 
@@ -174,9 +179,11 @@ def finish(video: Path, cues: list[Cue], duration: float, dest: Path) -> None:
     if cues:
         parts = [f"[{i + 1}:a]adelay={round(t * 1000)}|{round(t * 1000)},volume={g}[a{i}]" for i, (t, _, g) in enumerate(cues)]
         mix = "".join(f"[a{i}]" for i in range(len(cues)))
-        graph = ";".join(parts) + f";{mix}amix=inputs={len(cues)}:normalize=0,apad,atrim=0:{duration:.3f},aformat=channel_layouts=stereo[aout]"
+        graph = ";".join(parts) + f";{mix}amix=inputs={len(cues)}:normalize=0,apad=whole_dur={duration:.3f},atrim=end={duration:.3f},aformat=channel_layouts=stereo[aout]"
         cmd += ["-filter_complex", graph, "-map", "0:v", "-map", "[aout]", *video_opts, "-c:a", "aac", "-b:a", "160k", "-ar", "48000"]
     else:
         cmd += ["-map", "0:v", *video_opts, "-an"]
     cmd += ["-t", f"{duration:.3f}", str(dest)]
-    subprocess.run(cmd, check=True, capture_output=True)
+    # ffmpeg 9 never ends an endless `apad` after a mix of delayed sounds, so the pad has a length, and a stuck mix fails
+    # the render instead of holding it forever.
+    subprocess.run(cmd, check=True, capture_output=True, timeout=mix_timeout(duration))

@@ -10,8 +10,9 @@ import subprocess
 import zipfile
 from pathlib import Path
 from typing import Any
+from collections.abc import Callable
 
-from . import config, decor, layout, native, sfx
+from . import config, decor, halfscreen, layout, native, presenter, qa, sfx
 from .media import probe, sha256
 from .models import CANVAS, ORIENT, Job, MediaInfo, Ratio, Scene, now
 from .render import cutout_file, photo_file
@@ -27,11 +28,13 @@ SILENT_ID = "video-src-silent"
 # duration each side of the cut, so nothing overlaps and timing never moves.
 PUNCH_IN = "zoom_punch"
 PUNCH_US = 420_000
-WHIPS = ("whip_left", "whip_right", "whip_up", "whip_down")
+# Whips all travel one way (the edit's "current"): alternating directions reads as ping-pong, not progress. The
+# film uses three join types and repeats them; repetition is the style, variety for its own sake reads as noise.
+WHIPS = ("whip_left",)
 WHIP_US = 360_000
 GLITCH = "glitch_cut"
 GLITCH_US = 300_000
-GLITCH_EVERY = 3  # every third graphic-to-graphic join, so whips do not become a pattern
+GLITCH_EVERY = 0  # 0 = off. N > 0 makes every Nth graphic-to-graphic join a glitch cut instead of a whip
 FLASH = "flash_zoom"
 FLASH_US = 400_000
 FLASH_IN = {"photo-full", "news-cards", "photo-frames"}  # reveals that open on a white flash
@@ -78,7 +81,7 @@ def _display_aspect(info: MediaInfo) -> float:
     return w / h if h else 1.0
 
 
-def _face_clip(cid: str, start: int, pieces: list[tuple[int, int, bool]]) -> dict[str, Any]:
+def _face_clip(cid: str, start: int, pieces: list[tuple[int, int, bool]], still: bool = False) -> dict[str, Any]:
     """A face stretch as ONE clip whose framing jumps by keyframe. Separate clips look the same but make the phone
     restart the video decoder at every jump, and the preview freezes on each one."""
     end = pieces[-1][1]
@@ -89,15 +92,18 @@ def _face_clip(cid: str, start: int, pieces: list[tuple[int, int, bool]]) -> dic
         first, last = (TIGHT_SCALE, TIGHT_SCALE + 0.03) if tight else (1.0, 1.06 if e - s >= 2_000_000 else 1.0)
         at, until = s - start, (e - start) - (0 if e == end else FRAME_US)
         keys += [{"timeUs": at, "scale": first, "easing": "ease_in_out"}, {"timeUs": until, "scale": last, "easing": "hold"}]
-    if any(k["scale"] != 1.0 for k in keys):
+    if any(k["scale"] != 1.0 for k in keys) and not still:  # still: graphics sit on him, the shot must not move
         clip["keys"] = keys
     return clip
 
 
-def _face_pieces(a: int, b: int, punches: list[tuple[int, int]], beats: list[int]) -> list[tuple[int, int, bool | None]]:
+def _face_pieces(a: int, b: int, punches: list[tuple[int, int]], beats: list[int],
+                 cuts: list[int] = ()) -> list[tuple[int, int, bool | None]]:
     """Split a face stretch into (start, end, tight); tight=None means 'alternate with the previous shot'.
-    Punch spans (headline overlays) are always tight; long stretches cut at caption starts about every 3 s."""
-    marks = sorted({p for s, e in punches for p in (s, e) if a < p < b})
+    Punch spans (headline overlays) are always tight; long stretches cut at caption starts about every 3 s.
+    Every point where pauses or retakes were cut out changes framing, so the splice reads as a deliberate jump cut."""
+    hard = {c for c in cuts if a < c < b}
+    marks = sorted({p for s, e in punches for p in (s, e) if a < p < b} | hard)
     bounds = [a, *marks, b]
     pieces: list[tuple[int, int, bool | None]] = []
     for s, e in zip(bounds, bounds[1:]):
@@ -111,14 +117,14 @@ def _face_pieces(a: int, b: int, punches: list[tuple[int, int]], beats: list[int
                 cur = t
         pieces.append((cur, e, None))
     merged: list[tuple[int, int, bool | None]] = []
-    for piece in pieces:  # no flicker: fold slivers into a neighbour (never into a punch)
-        if merged and piece[1] - piece[0] < MIN_FACE_PIECE_US and merged[-1][2] is not True:
+    for piece in pieces:  # no flicker: fold slivers into a neighbour (never into a punch, never across a cut)
+        if merged and piece[0] not in hard and piece[1] - piece[0] < MIN_FACE_PIECE_US and merged[-1][2] is not True:
             merged[-1] = (merged[-1][0], piece[1], merged[-1][2])
-        elif merged and merged[-1][1] - merged[-1][0] < MIN_FACE_PIECE_US and piece[2] is not True:
+        elif merged and piece[0] not in hard and merged[-1][1] - merged[-1][0] < MIN_FACE_PIECE_US and piece[2] is not True:
             merged[-1] = (merged[-1][0], piece[1], merged[-1][2])
         else:
             merged.append(piece)
-    while len(merged) > 1 and merged[-1][1] - merged[-1][0] < MIN_FACE_PIECE_US:  # tail sliver: fold it back
+    while len(merged) > 1 and merged[-1][0] not in hard and merged[-1][1] - merged[-1][0] < MIN_FACE_PIECE_US:  # tail sliver
         tail = merged.pop()
         merged[-1] = (merged[-1][0], tail[1], merged[-1][2])
     return merged
@@ -220,22 +226,247 @@ def _max_active(spans: list[tuple[int, int]]) -> int:
     return peak
 
 
+TOP_SAFE = 0.05
+GAP = 0.012  # air between two blocks of text
+FACE_MARGIN = 0.025
+JUMP_ZOOM = 1.1  # face clips punch in this far, so the face can grow by it
+
+
+def _title_box(t: dict[str, Any], canvas: tuple[int, int]) -> tuple[float, float, float, float]:
+    """Where a title's ink and plate sit, as canvas fractions: the app's own wrapping, measured with the real font."""
+    w, h = canvas
+    base_w = 720 * w / h
+    size = float(t.get("size", 42.0)) * float(t.get("scale", 1.0))
+    deco = t.get("decoration") or {}
+    pad = 6 * 720 / h + float(deco.get("padding", 0.0)) + float(deco.get("strokeWidth", 0.0))
+    wrap = max(1.0, float(t.get("wrapWidth") or 0.85) * base_w - 2 * pad)
+    font = str(t.get("font", "system"))
+    lines = native._wrap(str(t.get("text", "")), size, font, wrap) or [""]
+    width = min(max(native._text_px(line, size, font) for line in lines), wrap) + 2 * pad
+    height = len(lines) * size * 1.25 + 2 * pad
+    bw, bh = width / base_w, height / 720
+    x, y = float(t.get("x", 0.5)), float(t.get("y", 0.5))
+    return (x - bw / 2, y - bh / 2, x + bw / 2, y + bh / 2)
+
+
+def _hits(a: tuple[float, ...], b: tuple[float, ...], gap: float = 0.0) -> bool:
+    return a[0] < b[2] + gap and b[0] < a[2] + gap and a[1] < b[3] + gap and b[1] < a[3] + gap
+
+
+def _meets(a: dict[str, Any], b: dict[str, Any]) -> bool:
+    return a["startUs"] < b["endUs"] and b["startUs"] < a["endUs"]
+
+
+def photo_subject(photo: Path) -> tuple[float, float, float, float] | None:
+    """Where the person in a photo is (photo fractions), to keep the speaking circle off them: the face when one is
+    found, else the upper third of the background-removed subject (helmets and side-on faces escape the detector)."""
+    found = layout.face_on_still(photo)
+    if found:
+        return found
+    try:
+        from PIL import Image
+
+        with Image.open(cutout_file(photo)) as im:
+            if im.mode != "RGBA":
+                return None
+            box = im.getchannel("A").point(lambda a: 255 if a > 64 else 0).getbbox()
+            if not box:
+                return None
+            w, h = im.size
+            x0, y0, x1, y1 = box
+            return (x0 / w, y0 / h, x1 / w, (y0 + (y1 - y0) / 3) / h)
+    except Exception:  # noqa: BLE001 - placement is a nicety; the circle then goes top-right
+        return None
+
+
+def _windows(images: list[dict[str, Any]], canvas: tuple[int, int]) -> list[tuple[int, int, tuple[float, ...]]]:
+    """(start, end, canvas box) of each speaking circle: the creator's face is in there, so text keeps out."""
+    w, h = canvas
+    out = []
+    for i in images:
+        m = i.get("mask") or {}
+        if i["id"].startswith("ph-") and m.get("shape") == "circle":
+            r = m["size"] * min(w, h) / 2
+            out.append((i["startUs"], i["endUs"], (m["x"] - r / w, m["y"] - r / h, m["x"] + r / w, m["y"] + r / h)))
+    return out
+
+
+def _keep_off(group: list[dict[str, Any]], f: tuple[float, ...], box: Callable, fit: Callable, key: str,
+              warnings: list[str], images: list[dict[str, Any]] = ()) -> None:
+    """Moves (and if need be shrinks) one scene's text off the box `f`: the creator's face or speaking circle."""
+    last = 1.0
+    top = box(group)[1]
+    home = {id(t): float(t["y"]) for t in group}
+    for shrink in (1.0, 0.85, 0.72, 0.6):  # no room as it is: smaller type, never type on the face
+        if shrink < 1.0:
+            top = box(group)[1]
+            for t in group:  # smaller lines, closer together: the block shrinks towards its top
+                t["scale"] = round(float(t.get("scale", 1.0)) * shrink / last, 4)
+                was = float(t["y"])
+                t["y"] = round(top + (was - top) * shrink / last, 4)
+                if t["id"].startswith("hl-"):  # the highlight's marker stroke stays under its word
+                    for i in images:
+                        if i["id"] == f"dc-mk-{key}":
+                            i["y"] = round(i["y"] + t["y"] - was, 4)
+        last = shrink
+        b = box(group)
+        if not _hits(b, f) or fit(key, b, [f[1] - b[3], f[3] - b[1]], [f[0] - b[2], f[2] - b[0]]):
+            return
+    for t in group:
+        t["scale"] = round(float(t.get("scale", 1.0)) / last, 4)
+        t["y"] = home[id(t)]
+    warnings.append(f"{key}: text could not be moved off the creator's face")
+
+
+def _declutter(titles: list[dict[str, Any]], images: list[dict[str, Any]], face_spans: list[tuple[int, int]],
+               face: Callable[[int, int], Any], canvas: tuple[int, int], caption_band: tuple[float, float] | None,
+               warnings: list[str], quiet: list[tuple[int, int]] = ()) -> None:
+    """Moves a scene's text so it never sits on the creator's face or on another scene's text, keeping each scene's
+    lines together. Text inside a scene that collides is stacked first. The app draws exactly these positions."""
+    groups: dict[str, list[dict[str, Any]]] = {}
+    for t in titles:
+        if t["id"].startswith(("bt-", "bl-", "sg-")):  # boards and the half-screen stage are laid out by their modules
+            continue
+        parts = t["id"].split("-")
+        groups.setdefault(parts[1] if len(parts) > 1 else t["id"], []).append(t)
+    floor = (caption_band[0] if caption_band else 0.97) - GAP
+
+    def box(group: list[dict[str, Any]]) -> tuple[float, float, float, float]:
+        boxes = [_title_box(t, canvas) for t in group]
+        return (min(b[0] for b in boxes), min(b[1] for b in boxes), max(b[2] for b in boxes), max(b[3] for b in boxes))
+
+    def move(key: str, dx: float, dy: float) -> None:
+        for t in groups[key]:
+            t["x"], t["y"] = round(t["x"] + dx, 4), round(t["y"] + dy, 4)
+        for i in images:  # a strap's plate and a highlight's marker stroke travel with their words
+            if i["id"].startswith(("dc-lt-", "dc-mk-")) and i["id"].split("-", 2)[2] == key:
+                i["x"], i["y"] = round(i["x"] + dx, 4), round(i["y"] + dy, 4)
+
+    def lowest(key: str) -> float:
+        """Captions step aside while big text is on (quiet spans): that text may use their band too."""
+        a, z = min(t["startUs"] for t in groups[key]), max(t["endUs"] for t in groups[key])
+        return 0.95 if any(q0 <= a and z <= q1 for q0, q1 in quiet) else floor
+
+    def fit(key: str, b: tuple[float, ...], dy_options: list[float], dx_options: list[float] = ()) -> bool:
+        for dy in sorted(dy_options, key=abs):
+            if b[1] + dy >= TOP_SAFE and b[3] + dy <= lowest(key):
+                move(key, 0.0, dy)
+                return True
+        for dx in sorted(dx_options, key=abs):
+            if b[0] + dx >= 0.02 and b[2] + dx <= 0.98:
+                move(key, dx, 0.0)
+                return True
+        return False
+
+    for key, group in groups.items():  # lines of one scene that land on each other: stack them
+        ordered = sorted(group, key=lambda t: t["y"])
+        for upper, lower in zip(ordered, ordered[1:]):
+            a, b = _title_box(upper, canvas), _title_box(lower, canvas)
+            if _meets(upper, lower) and _hits(a, b):
+                lower["y"] = round(lower["y"] + (a[3] - b[1]) + GAP, 4)
+
+    windows = _windows(images, canvas)
+    for key, group in groups.items():  # off the face, and off the speaking circle
+        start, end = min(t["startUs"] for t in group), max(t["endUs"] for t in group)
+        keep_out = [(b[0] - GAP, b[1] - GAP, b[2] + GAP, b[3] + GAP) for a, z, b in windows if a < end and start < z]
+        f = face(start, end) if any(a < end and start < b for a, b in face_spans) else None
+        if f:
+            cx, cy = (f[0] + f[2]) / 2, (f[1] + f[3]) / 2
+            f = tuple(c + (v - c) * JUMP_ZOOM for v, c in zip(f, (cx, cy, cx, cy)))
+            keep_out.insert(0, (f[0] - FACE_MARGIN, f[1] - FACE_MARGIN, f[2] + FACE_MARGIN, f[3] + FACE_MARGIN))
+        for f in keep_out:
+            _keep_off(group, f, box, fit, key, warnings, images)
+
+    keys = sorted(groups, key=lambda k: min(t["startUs"] for t in groups[k]))
+    for i, later in enumerate(keys):  # off each other
+        for earlier in keys[:i]:
+            if not any(_meets(a, b) for a in groups[earlier] for b in groups[later]):
+                continue
+            a, b = box(groups[earlier]), box(groups[later])
+            if _hits(a, b, GAP) and not fit(later, b, [a[3] + GAP - b[1], a[1] - GAP - b[3]]):
+                warnings.append(f"{later}: text overlaps {earlier} and there is no room to move it")
+
+
+def _fit_captions(captions: list[dict[str, Any]], spans: list[tuple[int, int]]) -> list[dict[str, Any]]:
+    """Captions that keep every moment within the app's layer limit. Each kept caption counts against the next, since
+    two captions can overlap for a moment."""
+    kept, taken = [], list(spans)
+    for c in captions:
+        if _max_active(taken + [(c["startUs"], c["endUs"])]) <= MAX_LAYERS:
+            kept.append(c)
+            taken.append((c["startUs"], c["endUs"]))
+    return kept
+
+
 def _overlay_layers(scene: Scene, source_id: str) -> tuple[dict, None]:
     """A rendered graphic used as an overlay (full canvas, muted)."""
     return {"id": f"ov-{scene.id}", "sourceId": source_id, "startUs": us(scene.start), "endUs": us(scene.end),
             "x": 0.5, "y": 0.5, "width": 1.0, "muted": True}, None
 
 
+CAPTION_WORDS = 4  # words per caption: short bursts read at a glance, as on the best Shorts
+CAPTION_FONT = "montserrat_black"
+CAPTION_LIT = "#E10600"  # the spoken word sits on a red pill, white text stays white
+CAPTION_Y = {True: 0.76, False: 0.86}  # above the Shorts/Reels buttons in 9:16; a lower third in 16:9
+CAPTION_SIZE = {True: 40.0, False: 34.0}
+
+
+def _caption_chunks(text: str, start: int, end: int, per: int,
+                    fits: Any = None) -> list[tuple[str, int, int]]:
+    """A cue split into runs of at most `per` words, each timed by its share of the letters. `fits(words)` (when
+    given) says whether a run still sits on two lines: a third line of caption looked like a paragraph."""
+    words = text.split()
+    if len(words) <= per and (fits is None or fits(words)):
+        return [(text, start, end)]
+    runs: list[list[str]] = []
+    for word in words:
+        if runs and len(runs[-1]) < per and (fits is None or fits(runs[-1] + [word])):
+            runs[-1].append(word)
+        else:
+            runs.append([word])
+    if len(runs) > 1 and len(runs[-1]) == 1 and (fits is None or fits(runs[-2] + runs[-1])):  # never leave one word alone
+        runs[-2].append(runs.pop()[0])
+    total = sum(len(w) + 1 for w in words)
+    out, at = [], start
+    for run in runs:
+        share = sum(len(w) + 1 for w in run) / total
+        stop = end if run is runs[-1] else at + round((end - start) * share)
+        out.append((" ".join(run), at, stop))
+        at = stop
+    return out
+
+
+def caption_style(portrait: bool | None) -> dict[str, Any]:
+    style: dict[str, Any] = {
+        "x": 0.5, "y": 0.9 if portrait is None else CAPTION_Y[portrait], "size": 36.0 if portrait is None else CAPTION_SIZE[portrait],
+        "wrapWidth": 0.8, "font": CAPTION_FONT, "bold": True, "color": "#FFFFFF", "capitalize": True,
+        "wordStyle": {"pattern": "spotlight", "highlightColor": CAPTION_LIT, "padding": 4.0, "cornerRadius": 6.0},
+        "decoration": {"strokeColor": "#000000", "strokeWidth": 4.0},
+    }
+    return style
+
+
 def _caption_titles(job: Job, project_len: int, quiet: list[tuple[int, int]] = (),
-                    limit: int = MAX_CAPTION_TITLES) -> list[dict[str, Any]]:
-    """The creator's captions as app caption titles (same look as the app's 'alternating' preset).
+                    limit: int = MAX_CAPTION_TITLES, portrait: bool | None = None,
+                    style: dict[str, Any] | None = None, max_lines: int = 2) -> list[dict[str, Any]]:
+    """The creator's captions as app caption titles: a few words at a time, black weight, outlined, the spoken word lit.
 
     Face clips sit at source time and the voice runs unbroken, so caption times carry over as-is.
     Captions step aside while big text is on screen (quiet spans) so the viewer never reads two things.
     """
+    budget = min(limit, MAX_CAPTION_TITLES)
+    words = sum(len(c.text.split()) for c in job.captions)
+    per = max(CAPTION_WORDS if style is None else 7, -(-words // max(1, budget)))  # longer runs only when the title limit needs it
+    style = style or caption_style(portrait)
+    shape = True if portrait is None else portrait
+
+    def fits(words: list[str]) -> bool:
+        return native._lines(" ".join(words), style["size"], shape, font=style["font"],
+                             span=style["wrapWidth"] - 0.04) <= max_lines
+
     titles = []
     for i, cue in enumerate(job.captions):
-        if len(titles) >= min(limit, MAX_CAPTION_TITLES):
+        if len(titles) >= budget:
             break
         start, end = us(cue.start), min(us(cue.end), project_len)
         mid = (start + end) // 2
@@ -248,13 +479,14 @@ def _caption_titles(job: Job, project_len: int, quiet: list[tuple[int, int]] = (
                 start = b
         if end - start < MIN_CLIP_US or not cue.text.strip():
             continue
-        titles.append({
-            "id": f"cap-{i}", "text": cue.text.strip()[:1000], "startUs": start, "endUs": end,
-            "x": 0.5, "y": 0.9, "size": 36.0, "wrapWidth": 0.85, "font": "poppins", "bold": True, "color": "#FFFFFF",
-            "entrance": {"preset": "pop", "durationUs": max(50_000, min(180_000, (end - start) // 4))},
-            "wordStyle": {"pattern": "alternating"}, "decoration": {"strokeWidth": 2.0},
-            "captionGroupId": "ai-captions", "capitalize": True,
-        })
+        for k, (text, a, b) in enumerate(_caption_chunks(cue.text.strip()[:1000], start, end, per, fits)):
+            if len(titles) >= budget or b - a < MIN_CLIP_US:
+                continue
+            titles.append({
+                "id": f"cap-{i}-{k}", "text": text, "startUs": a, "endUs": b, **style,
+                "entrance": {"preset": "pop", "durationUs": max(50_000, min(120_000, (b - a) // 4))},
+                "captionGroupId": "ai-captions",
+            })
     return titles
 
 
@@ -273,7 +505,10 @@ def build(job: Job, ratio: Ratio) -> tuple[dict[str, Any], list[dict[str, Any]],
     files[f"media/{job.video.file}"] = video_path
     sources.append(source_record(VIDEO_ID, job.video, f"media/{job.video.file}", sha256(video_path)))
 
+    local_files: dict[str, Path] = {}
+
     def add_source(source_id: str, local: Path) -> str:
+        local_files[source_id] = local
         bundle_path = f"media/{source_id}{local.suffix}"
         if bundle_path not in files:
             info = probe(local)
@@ -323,13 +558,21 @@ def build(job: Job, ratio: Ratio) -> tuple[dict[str, Any], list[dict[str, Any]],
         box = layout.face_in(faces, a / 1e6, b / 1e6)
         return layout.to_canvas(box, aspect, w / h, cover) if box else None
 
+    def face_src(a: int, b: int):
+        """The face box in source-frame fractions (for cutting the speaking circle from the footage)."""
+        face(a, b)  # loads the tracking
+        return layout.face_in(faces or [], a / 1e6, b / 1e6)
+
+    turned = job.video.rotation % 180 == 90
+    display_size = (job.video.height, job.video.width) if turned else (job.video.width, job.video.height)
+
     def add_still(source_id: str, path: Path) -> str:
         add_source(source_id, path)
         next(s for s in sources if s["id"] == source_id)["durationUs"] = STILL_US
         return source_id
 
-    def add_cutout(slot: str) -> str | None:
-        """Background-removed copy of a photo slot, trimmed to the subject (cached per photo)."""
+    def cutout_png(slot: str) -> Path | None:
+        """Background-removed copy of a photo slot, trimmed to the subject (cached per photo), on disk."""
         photo = photo_file(job, slot) if slot else None
         if photo is None:
             return None
@@ -347,7 +590,11 @@ def build(job: Job, ratio: Ratio) -> tuple[dict[str, Any], list[dict[str, Any]],
                 box = im.getchannel("A").point(lambda a: 255 if a > 24 else 0).getbbox()
                 trimmed.parent.mkdir(parents=True, exist_ok=True)
                 (im.crop(box) if box else im).save(trimmed)
-        return add_still(f"cut-{slot}", trimmed)
+        return trimmed
+
+    def add_cutout(slot: str) -> str | None:
+        trimmed = cutout_png(slot)
+        return add_still(f"cut-{slot}", trimmed) if trimmed else None
 
     def size(source_id: str) -> tuple[int, int]:
         rec = next((s for s in sources if s["id"] == source_id), None)
@@ -355,9 +602,27 @@ def build(job: Job, ratio: Ratio) -> tuple[dict[str, Any], list[dict[str, Any]],
             return (1, 1)
         return (rec["height"], rec["width"]) if rec.get("rotationDegrees", 0) % 180 else (rec["width"], rec["height"])
 
+    def subject(source_id: str):
+        path = local_files.get(source_id)
+        return photo_subject(path) if path else None
+
     media = native.Media(photo=add_photo, decor=add_decor, still=add_still, face=face, canvas=(w, h),
-                         workdir=jdir / "exports" / ORIENT[ratio], cutout=add_cutout, size=size)
+                         workdir=jdir / "exports" / ORIENT[ratio], cutout=add_cutout, size=size, subject=subject,
+                         cutout_file=cutout_png, photo_file=lambda slot: photo_file(job, slot) if slot else None)
     beats = sorted(us(c.start) for c in job.captions)
+    cut_points = [us(t) for t in job.cut_points]
+    # Half-screen: the creator stays in a window (or circle) at the top for the whole video, the stage below.
+    half = job.style == halfscreen.STYLE
+    lay = halfscreen.layout((w, h), aspect)
+    theme_name = (job.plan.theme or halfscreen.DEFAULT_THEME) if half else ""
+    kit = halfscreen.Kit(lay, halfscreen.theme(theme_name), jdir / "exports" / ORIENT[ratio] / "stage", add_still,
+                         lambda slot: photo_file(job, slot) if slot else None, cutout_png)
+    if half:
+        approved = halfscreen.hold_until_next([halfscreen.adapt(s) for s in approved])
+        face(0, total)  # loads the tracking
+        seen = [b for _, b in (faces or [])]
+        home = tuple(sorted(b[k] for b in seen)[len(seen) // 2] for k in range(4)) if seen else None
+        window_geometry = halfscreen.face_geometry(home, aspect, lay)
     fullframes = sorted((s for s in approved if s.mode == "fullframe"), key=lambda s: s.start)
     fullframe_spans: list[tuple[int, int]] = []
     flash_ids: set[str] = set()
@@ -369,6 +634,19 @@ def build(job: Job, ratio: Ratio) -> tuple[dict[str, Any], list[dict[str, Any]],
         start, end = us(scene.start), min(us(scene.end), total)
         if any(start < us(f.end) and us(f.start) < end for f in fullframes):
             warnings.append(f"{scene.id}: overlay overlaps a full-screen moment, skipped")
+            continue
+        if (scene.template in halfscreen.TEMPLATES) != half:
+            warnings.append(f"{scene.id}: {scene.template} does not fit the {'half-screen' if half else 'full-frame'} layout, skipped")
+            continue
+        if half:
+            if end - start < MIN_CLIP_US:
+                continue
+            moment = native.Moment()
+            moment.images, moment.titles, moment.cues = halfscreen.build(scene.template, scene.id, scene.data, start, end, kit)
+            if not moment.images and not moment.titles:
+                warnings.append(f"{scene.id}: nothing to show (missing text or photos), skipped")
+                continue
+            overlay_moments.append(moment)
             continue
         moment, problem = native.build(scene, start, end - start, portrait, aspect, 0, media)
         if moment is None or end - start < MIN_CLIP_US:
@@ -382,14 +660,21 @@ def build(job: Job, ratio: Ratio) -> tuple[dict[str, Any], list[dict[str, Any]],
 
     tight_prev = True  # the hook starts on the wide shot
 
+    still_board = job.style == "qa-verdict"  # the Q&A board sits on his chest: the shot must not jump
+
     def add_face(a: int, b: int) -> None:
         nonlocal tight_prev
         pieces = []
-        for s, e, tight in _face_pieces(a, b, punches, beats):
+        for s, e, tight in _face_pieces(a, b, punches, beats, cut_points):
             tight = (not tight_prev) if tight is None else tight
+            if still_board:
+                tight = False
             pieces.append((s, e, tight))
             tight_prev = tight
-        clips.append(_face_clip(f"face-{len(clips)}", a, pieces))
+        clip = _face_clip(f"face-{len(clips)}", a, pieces, still_board)
+        if half:
+            clip["geometry"] = dict(window_geometry)
+        clips.append(clip)
 
     for index, scene in enumerate(fullframes):
         start, end = us(scene.start), min(us(scene.end), total)
@@ -399,6 +684,9 @@ def build(job: Job, ratio: Ratio) -> tuple[dict[str, Any], list[dict[str, Any]],
         if 0 < start - cursor < MIN_CLIP_US:
             warnings.append(f"{scene.id}: {start - cursor}us face sliver absorbed")
             start = cursor
+        if half and scene.template in native.NATIVE_FULLFRAME:
+            warnings.append(f"{scene.id}: {scene.template} would hide the creator in the half-screen layout, kept face video")
+            continue
         if scene.template in native.NATIVE_FULLFRAME:
             moment, problem = native.build(scene, start, end - start, portrait, aspect, index, media)
             if moment is None or moment.main is None:
@@ -410,6 +698,21 @@ def build(job: Job, ratio: Ratio) -> tuple[dict[str, Any], list[dict[str, Any]],
             if gfx is None:
                 warnings.append(f"{scene.id}: no render for {ratio}, kept face video")
                 continue
+            if half:
+                try:
+                    seconds = min(end - start, probe(gfx).duration_us) / 1e6
+                    gfx = halfscreen.composite(gfx, video_path, start / 1e6, seconds, face_src(start, end), display_size,
+                                               lay, theme_name, jdir / "exports" / "half")
+                except Exception as e:  # noqa: BLE001 - without the frame the cut would jump; keep the face
+                    warnings.append(f"{scene.id}: half-screen frame failed ({e}), kept face video")
+                    continue
+            elif config.PRESENTER and scene.data.get("presenter", True) is not False:
+                try:
+                    seconds = min(end - start, probe(gfx).duration_us) / 1e6
+                    gfx = presenter.composite(gfx, video_path, start / 1e6, seconds, face_src(start, end),
+                                              display_size, (w, h), jdir / "exports" / "presenter")
+                except Exception as e:  # noqa: BLE001 - the plain graphic still works
+                    warnings.append(f"{scene.id}: speaking circle skipped ({e})")
             source_id = add_source(f"gfx-{scene.id}", gfx)
             src = next(s for s in sources if s["id"] == source_id)
             length = min(end - start, src["durationUs"])
@@ -446,8 +749,12 @@ def build(job: Job, ratio: Ratio) -> tuple[dict[str, Any], list[dict[str, Any]],
 
     for left, right in zip(clips, clips[1:]):
         boundary += left["outUs"] - left["inUs"]
+        if half:
+            continue  # the frame never moves: the stage changes, the window stays
         if right["id"].startswith("face-") and left["id"].startswith("face-"):
             continue  # jump zooms stay hard cuts
+        if right["id"].startswith("bd-") and left["id"].startswith("bd-"):
+            continue  # board to board is a hard cut: same page, new title (the stats reference)
         # The creator shrinking into a picture is its own move: the picture simply appears behind them.
         if any(i["id"].startswith("me-") and abs(i["startUs"] - boundary) < MIN_CLIP_US for i in images):
             continue
@@ -457,7 +764,8 @@ def build(job: Job, ratio: Ratio) -> tuple[dict[str, Any], list[dict[str, Any]],
             preset, length = next_whip(), WHIP_US
         else:
             between_visuals += 1
-            preset, length = (GLITCH, GLITCH_US) if between_visuals % GLITCH_EVERY == 0 else (next_whip(), WHIP_US)
+            glitch = GLITCH_EVERY > 0 and between_visuals % GLITCH_EVERY == 0
+            preset, length = (GLITCH, GLITCH_US) if glitch else (next_whip(), WHIP_US)
             sfx_cues.append((max(0, boundary - length // 2), "whip", 0.45))
         left["transition"] = {"rightId": right["id"], "preset": preset, "durationUs": length}
     project_len = sum(c["outUs"] - c["inUs"] for c in clips)
@@ -468,6 +776,7 @@ def build(job: Job, ratio: Ratio) -> tuple[dict[str, Any], list[dict[str, Any]],
         images += [i for i in moment.images if i["endUs"] - i["startUs"] >= MIN_CLIP_US]
         titles += [t for t in moment.titles if t["endUs"] - t["startUs"] >= MIN_CLIP_US]
         sfx_cues += moment.cues
+    images = qa.merge_folders(images)  # back-to-back questions keep one pair of folders on screen
 
     for scene in (s for s in approved if s.mode == "overlay" and s.template not in native.NATIVE_OVERLAY):
         if any(us(scene.start) < e and s < us(scene.end) for s, e in fullframe_spans):
@@ -490,15 +799,38 @@ def build(job: Job, ratio: Ratio) -> tuple[dict[str, Any], list[dict[str, Any]],
             title["endUs"] = layer["endUs"]
             titles.append(title)
 
-    if len(images) > MAX_IMAGES:  # decorations go first
-        extra = len(images) - MAX_IMAGES
-        drop = {i["id"] for i in images if i["id"].startswith("dc-")}
-        drop = set(sorted(drop)[:extra])
-        images = [i for i in images if i["id"] not in drop][:MAX_IMAGES]
+    room = MAX_IMAGES - (1 if half else 0)  # the half-screen stage takes one image slot
+    if len(images) > room:  # decorations go first
+        extra = len(images) - room
+        # decorations first, then the half-screen extras (empty slots, dim rows, stamps)
+        order = ("dc-", "sg-slots-", "sg-dim-", "sg-stamp-")
+        spare = sorted((i["id"] for i in images if i["id"].startswith(order)),
+                       key=lambda d: (next(n for n, p in enumerate(order) if d.startswith(p)), d))
+        drop = set(spare[:extra])
+        images = [i for i in images if i["id"] not in drop][:room]
         warnings.append(f"too many layers: dropped {extra} (decorations first)")
-    captions = _caption_titles(job, project_len, quiet, MAX_TITLES - len(titles))
+    face_spans, at = [], 0
+    for clip in clips:
+        length = clip["outUs"] - clip["inUs"]
+        if clip["id"].startswith("face-") and not half:  # in half-screen the face is inside its window
+            face_spans.append((at, at + length))
+        at += length
+    band = None
+    if job.captions and not half:
+        style = caption_style(portrait)
+        reach = 2 * style["size"] * 1.25 / 720 / 2 + 0.01
+        band = (style["y"] - reach, style["y"] + reach)
+    _declutter(titles, images, face_spans, face, (w, h), band, warnings, quiet)
+    if half:  # captions live in the window, so they never step aside for the stage
+        captions = _caption_titles(job, project_len, [], MAX_TITLES - len(titles), portrait,
+                                   halfscreen.caption_style(lay), max_lines=1 if not lay.circle else 2)
+        stage = add_still(f"stage-{theme_name}-{ORIENT[ratio]}", halfscreen.stage_png(theme_name, lay, kit.workdir))
+        images.insert(0, {"id": halfscreen.STAGE_ID, "sourceId": stage, "startUs": 0, "endUs": project_len,
+                          "x": 0.5, "y": 0.5, "width": 1.0})
+    else:
+        captions = _caption_titles(job, project_len, quiet, MAX_TITLES - len(titles), portrait)
     spans = [(x["startUs"], x["endUs"]) for x in images + titles]
-    captions = [c for c in captions if _max_active(spans + [(c["startUs"], c["endUs"])]) <= MAX_LAYERS]
+    captions = _fit_captions(captions, spans)
     titles = _pack_titles(titles + captions)  # later titles paint on top
     images = _lighten(images, _title_groups(titles), warnings)
     if any(i["sourceId"] == VIDEO_ID for i in images):

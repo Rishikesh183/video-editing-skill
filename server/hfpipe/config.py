@@ -3,6 +3,7 @@
 import os
 import shutil
 import sys
+import time
 from pathlib import Path
 
 ROOT = Path(os.environ.get("HF_ROOT", Path(__file__).resolve().parents[2]))
@@ -26,13 +27,27 @@ TEMPLATES = Path(os.environ.get("HF_TEMPLATES", ROOT / "templates"))
 PLANNER_DIR = ROOT / "planner"
 
 JOBS = DATA / "jobs"
-LIBRARY = DATA / "library"
 USAGE_DB = DATA / "usage.db"
 RENDER_CACHE = DATA / "render-cache"
 
-HYPERFRAMES_VERSION = os.environ.get("HF_HYPERFRAMES_VERSION", "0.8.188")
-PLANNER_MODEL = os.environ.get("HF_PLANNER_MODEL", "sonnet")
+HYPERFRAMES_VERSION = os.environ.get("HF_HYPERFRAMES_VERSION", "0.9.20")
+# The creator prefers better edits over saving tokens: the strongest model, thinking hard. A plan on Opus at high effort
+# costs several times a Sonnet plan; Sonnet takes over if Opus is overloaded or not on the plan.
+PLANNER_MODEL = os.environ.get("HF_PLANNER_MODEL", "opus")
+PLANNER_EFFORT = os.environ.get("HF_PLANNER_EFFORT", "high")  # low, medium, high, xhigh, max
+FALLBACK_MODEL = os.environ.get("HF_FALLBACK_MODEL", "sonnet")
+
+
+def thinking() -> list[str]:
+    """claude -p flags for how hard the planner, writer and reviewer think."""
+    flags = ["--effort", PLANNER_EFFORT]
+    if FALLBACK_MODEL and FALLBACK_MODEL != PLANNER_MODEL:
+        flags += ["--fallback-model", FALLBACK_MODEL]
+    return flags
 VOICE_MODEL = os.environ.get("HF_VOICE_MODEL", PLANNER_MODEL)  # plans and writes the scenes of voice videos
+# YouTube/Instagram title + description: a short writing job, Sonnet is plenty (well under 1% of the 5-hour limit).
+SEO_MODEL = os.environ.get("HF_SEO_MODEL", "sonnet")
+SEO_EFFORT = os.environ.get("HF_SEO_EFFORT", "medium")
 PLANNER_PROVIDER = os.environ.get("HF_PLANNER_PROVIDER", "claude")  # default when the app does not choose
 PROVIDERS = ("claude", "codex")
 CODEX_BIN = os.environ.get("HF_CODEX_BIN", "codex")
@@ -63,6 +78,12 @@ CLAUDE_BIN = os.environ.get("HF_CLAUDE_BIN", "claude")
 def claude_executable() -> str:
     """The real Claude Code binary. npm's claude.cmd shim runs through cmd.exe, which cuts
     multi-line arguments (the system prompt) at the first newline, so bypass it."""
+    # Claude Code auto-updates itself; for about a minute its npm shim is missing (a job failed that way on
+    # 2026-11-10). Wait for the update to finish instead of failing the job.
+    for _ in range(18):
+        if shutil.which(CLAUDE_BIN):
+            break
+        time.sleep(5)
     found = tool(CLAUDE_BIN)
     if found.lower().endswith((".cmd", ".bat")):
         exe = Path(found).parent / "node_modules" / "@anthropic-ai" / "claude-code" / "bin" / "claude.exe"
@@ -70,3 +91,9 @@ def claude_executable() -> str:
             return str(exe)
         raise RuntimeError(f"{found} is a cmd shim and claude.exe was not found next to it; set HF_CLAUDE_BIN")
     return found
+
+# Self-review after every render. Off by default: its fix round re-plans and re-renders, which looked like a loop.
+AUTO_REVIEW = os.environ.get("HF_AUTO_REVIEW", "0") == "1"
+# The creator keeps talking in a circle inside rendered graphic scenes (the striver look): in a free corner, or
+# beside the graphic shrunk into a card. A scene opts out with data {"presenter": false}.
+PRESENTER = os.environ.get("HF_PRESENTER", "1") == "1"

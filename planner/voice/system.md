@@ -39,6 +39,8 @@ Asking for images ("assets"):
 - Do not over-ask: 4-12 images for a 2-3 minute video. Use only the slots you requested in "images".
 - If nothing would truly be better with a real image, ask for none.
 - A "story" beat can also use images (a photo inside a card, a logo in a credit line).
+- A photo appears in at most 2 beats; a third beat on the same player or moment asks for a different photo
+  ("<slot>_alt2"). Screenshots may be revisited.
 
 Colour: pick the "theme" that fits this script's subject and mood (the list is in the schema; each line in
 "Themes" below explains it). The look stays the same from video to video; the colours follow the script.

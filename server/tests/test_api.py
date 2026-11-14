@@ -44,8 +44,8 @@ def test_create_edit_upload_flow(tmp_path):
     with png.open("rb") as f:
         r = client.post(f"/jobs/{job['id']}/assets/naman_dhir", files={"photo": ("p.png", f, "image/png")})
     assert r.status_code == 200 and r.json()["missing_assets"] == []
-    assert (config.LIBRARY / "naman_dhir.png").exists()
-    assert client.get("/library").json() == ["naman_dhir"]
+    assert not (config.DATA / "library").exists()  # photos stay with this video; nothing is shared
+    assert client.get("/library").status_code == 404
 
 
 def test_rejects_bad_input(tmp_path):
@@ -77,15 +77,15 @@ def test_planner_parses_and_logs_usage(tmp_path, monkeypatch):
     }
     seen = {}
     monkeypatch.setattr(planner, "run_claude", lambda text, style="": seen.setdefault("input", text) and fake)
-    plan = planner.plan_job(store.load(job["id"]), ["sanju_samson"], notes="more stats")
+    plan = planner.plan_job(store.load(job["id"]), notes="more stats")
     assert plan.scenes[0].start == 0.0 and plan.assets_needed[0].slot == "naman_dhir"
-    assert "NAMAN DHIR" in seen["input"] and "sanju_samson" in seen["input"] and "more stats" in seen["input"]
+    assert "NAMAN DHIR" in seen["input"] and "library" not in seen["input"] and "more stats" in seen["input"]
     summary = usage.summary(job["id"])
     assert summary["total"]["calls"] == 1 and summary["total"]["output_tokens"] == 500
     assert client.get("/usage").json()["last_7_days"]["calls"] == 1
     # Same inputs again: served from the plan cache, no second Claude call.
     monkeypatch.setattr(planner, "run_claude", lambda text, style="": (_ for _ in ()).throw(AssertionError("Claude called")))
-    again = planner.plan_job(store.load(job["id"]), ["sanju_samson"], notes="more stats")
+    again = planner.plan_job(store.load(job["id"]), notes="more stats")
     assert again == plan
     steps = {r["step"] for r in usage.summary(job["id"])["by_step"]}
     assert steps == {"plan", "plan (cached)"}
@@ -102,7 +102,7 @@ def test_codex_provider_and_dashboard(tmp_path, monkeypatch):
         "modelUsage": {"gpt-6-sol": {}}, "total_cost_usd": 0.0, "duration_ms": 900}
     monkeypatch.setattr(planner, "run_codex", lambda text, style="": fake)
     monkeypatch.setattr(planner, "run_claude", lambda text, style="": (_ for _ in ()).throw(AssertionError("wrong provider")))
-    plan = planner.plan_job(store.load(job["id"]), [], provider="codex")
+    plan = planner.plan_job(store.load(job["id"]), provider="codex")
     assert plan.scenes[0].data["text"] == "Auction"
     data = client.get("/usage/dashboard").json()
     assert data["week"]["codex"]["calls"] == 1 and data["edits"]["jobs"] == 1
@@ -172,7 +172,15 @@ def _rendered_job(monkeypatch, provider="claude"):
     job = store.save(Job(id="rev", status="rendered", provider=provider, exports={"9:16": "exports/x.zip"},
                          video=MediaInfo(file="v.mp4", mime="video/mp4", duration_us=1_000_000)))
     monkeypatch.setattr(pipeline, "render_and_export", lambda job_id: None)
+    monkeypatch.setattr(pipeline.config, "AUTO_REVIEW", True)
     return job, pipeline
+
+
+def test_self_review_after_a_render_is_off_unless_switched_on(monkeypatch):
+    job, pipeline = _rendered_job(monkeypatch)
+    monkeypatch.setattr(pipeline.config, "AUTO_REVIEW", False)
+    monkeypatch.setattr(pipeline, "review_job", lambda job_id, fix: (_ for _ in ()).throw(AssertionError("reviewed")))
+    pipeline.render_and_review(job.id)
 
 
 def test_every_talking_edit_gets_looked_at(monkeypatch):

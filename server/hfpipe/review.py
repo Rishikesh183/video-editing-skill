@@ -40,8 +40,15 @@ BRIEF = """You are reviewing a cricket edit before the creator sees it. Read eve
 edit-*.png are frames from the edit (each tile is labelled with scene id, time and template) and photos.png
 shows every uploaded photo with its slot name and what it was requested as.
 
-The frames come from an APPROXIMATE PC preview: the creator's cut-out is a still frame, captions and entrance
-animations are not drawn, and titles appear at their final position. Do not report those as defects.
+The frames come from an APPROXIMATE PC preview: the creator's cut-out is a plain rectangle, entrance animations
+are not drawn, and titles appear at their final position. Captions ARE drawn (they sit near the bottom), but the
+spoken-word highlight is not. Do not report the approximations as defects.
+
+Check every frame for these text problems first, they are the creator's biggest complaints:
+- text (titles, plates, captions) covering the creator's face, eyes or mouth;
+- two pieces of text touching or overlapping, or text running into a photo, cut-out or graphic;
+- a coloured plate much bigger than its words (fat padding), or plates of one scene that collide;
+- plain, thin or system-looking type where a bold display face belongs, or a long sentence where three words would do.
 
 Report only real, specific defects a viewer would notice, against the editing rules and the creator's
 preferences below, for example: two elements overlapping or stacked; text covering the creator's face; text
@@ -60,7 +67,7 @@ def _font(size: int) -> Any:
         return ImageFont.load_default()
 
 
-def _sheet(tiles: list[tuple[Image.Image, str]], dest: Path, cols: int = 4, tile_w: int = 300) -> Path:
+def _sheet(tiles: list[tuple[Image.Image, str]], dest: Path, cols: int = 4, tile_w: int = 420) -> Path:
     tile_imgs = []
     for img, label in tiles:
         im = img.convert("RGB")
@@ -81,7 +88,7 @@ def _sheet(tiles: list[tuple[Image.Image, str]], dest: Path, cols: int = 4, tile
 def frames(job: Job, bundle: Path, workdir: Path) -> list[Path]:
     """Render the PC preview of the bundle and sample each scene at its settled moment."""
     preview = workdir / "preview.mp4"
-    subprocess.run([sys.executable, str(config.ROOT / "scripts" / "preview_edit.py"), str(bundle), "-o", str(preview)],
+    subprocess.run([sys.executable, str(config.ROOT / "scripts" / "preview_edit.py"), str(bundle), "-o", str(preview), "--captions"],
                    check=True, capture_output=True, cwd=str(config.ROOT / "server"))
     assert job.plan is not None
     tiles = []
@@ -120,12 +127,15 @@ def review(job: Job, bundle: Path) -> dict[str, Any]:
                            "photos": [a.model_dump() for a in job.plan.assets_needed]}, ensure_ascii=False)
         captions = "\n".join(f"{c.start:.1f}-{c.end:.1f} {c.text}" for c in job.captions)
         prompt = "\n\n".join([BRIEF, "What the creator says (captions, seconds):", captions, "The plan:", plan])
-        cmd = [config.claude_executable(), "-p", prompt, "--model", config.PLANNER_MODEL,
-               "--tools", "Read", "--allowedTools", "Read", "--system-prompt", system_prompt(),
+        # The brief goes in on stdin and the system prompt from a file: a long video's captions and plan run past Windows'
+        # 32,767-character command line.
+        (work / "system.md").write_text(system_prompt(), encoding="utf-8")
+        cmd = [config.claude_executable(), "-p", "Review this edit as briefed below.", "--model", config.PLANNER_MODEL, *config.thinking(),
+               "--tools", "Read", "--allowedTools", "Read", "--system-prompt-file", str(work / "system.md"),
                "--json-schema", json.dumps(SCHEMA), "--output-format", "json",
                "--strict-mcp-config", "--disable-slash-commands", "--no-session-persistence", "--setting-sources", ""]
         started = time.monotonic()
-        proc = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", cwd=str(work), timeout=900)
+        proc = subprocess.run(cmd, input=prompt, capture_output=True, text=True, encoding="utf-8", cwd=str(work), timeout=900)
     if proc.returncode != 0:
         raise PlannerError(f"review failed: {(proc.stderr or proc.stdout)[-600:]}")
     result = json.loads(proc.stdout)

@@ -4,13 +4,18 @@ Learned from the creator's feedback on earlier edits. They override general edit
 are appended at the bottom when the creator ticks "Remember this" on a re-plan note.
 
 ## Look
-- No dark text on orange, and never an outline on text that sits on a coloured plate. Dark text only on
-  yellow or white plates; white text with a black outline on footage; yellow for the payoff word.
+- No dark text on orange, and never an outline on text that sits on a coloured plate. White text with a black
+  outline on footage; yellow for the payoff word.
+- No small black text on a yellow or white plate: it looks cheap. Small labels are bold condensed coloured text
+  with an outline, big enough to read on a phone.
 - Never a plain dark-blue box with text, and do not blur the creator's own shot behind text (at most once,
   only if nothing else fits). Text moments get a designed colour stage plus a related picture.
 - Do not use the cricket-pitch background.
-- Bold, modern type (Archivo Black / Montserrat / Inter / Barlow Condensed), never thin or plain.
-- Spacing must be clean: nothing stacked on top of something else, no text over the creator's face.
+- Type like sports broadcasts and top Shorts: Anton for payoffs and numbers, Montserrat Black for lines,
+  Barlow Condensed for labels and name straps. Never thin, plain or system-looking type.
+- Plates hug their words: tight padding. A fat plate looks cheap and runs into the next line.
+- Spacing must be clean: no two pieces of text touching or overlapping, nothing stacked on top of something
+  else, and no text over the creator's face. Short text is what makes this possible: 1-3 word payoffs.
 
 ## Pictures
 - Every text or number moment needs a RELATED picture: the moment photo, or the players' cut-outs at
@@ -35,3 +40,4 @@ are appended at the bottom when the creator ticks "Remember this" on a re-plan n
 
 ## Re-plans
 - A re-plan UPDATES the current plan (fix what is wrong, keep what works); it does not start over.
+- Keep photo slot names unless that photo is wrong: renaming one makes the creator pick it again.

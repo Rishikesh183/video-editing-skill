@@ -31,13 +31,13 @@ for s in job.plan.scenes:
     print(f"  {s.start:6.2f}-{s.end:6.2f} {s.mode:9} {s.template:16} {str(s.data)[:90]}")
 if args.stand_in:
     for a in job.plan.assets_needed:
-        if not a.file and not (config.LIBRARY / f"{a.slot}.png").exists():
+        if not a.file:
             dest = store.job_dir(job.id) / "assets" / f"{a.slot}.png"
             dest.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(args.stand_in, dest)
             a.file = f"assets/{a.slot}.png"
     store.save(job)
-print("photos:", [(a.slot, a.file or "library") for a in job.plan.assets_needed])
+print("photos:", [(a.slot, a.file or "missing") for a in job.plan.assets_needed])
 if args.plan_only:
     print("usage:", usage.summary(job.id)["by_step"])
     sys.exit(0)

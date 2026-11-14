@@ -21,9 +21,9 @@ from typing import Any
 from PIL import Image, ImageDraw
 
 from . import config, media, sfx, store, tighten, usage
-from .export import MAX_LAYERS, MAX_TITLES, MIN_CLIP_US, _caption_titles, _fit_still_durations, _max_active, _pack_titles, source_record, us
+from .export import MAX_LAYERS, MAX_TITLES, MIN_CLIP_US, _caption_titles, _fit_captions, _fit_still_durations, _max_active, _pack_titles, source_record, us
 from .models import CANVAS, ORIENT, AssetSlot, Cue, Job, Plan, Ratio, RenderResult, Scene
-from .plan import frame, slug
+from .plan import fallback_slot, frame, limit_reuse, photo_requests, slug
 from .planner import PlannerError
 from .render import TemplateError, run_hyperframes
 from .review import _font, _sheet
@@ -68,7 +68,21 @@ THEMES: dict[str, dict[str, str]] = {
     "paper": {"for": "learning, how-to guides, calm personal stories", "bg": "#f4efe6", "panel": "#fffaf1", "panel-hi": "#ece5d8",
               "accent": "#d9480f", "accent-ink": "#ffffff", "accent2": "#1d6f5f", "ink": "#1c1a17", "muted": "#6b6459", "stripe": "#1c1a17",
               "display": "Barlow"},
+    # Cricket story looks, from the creator's faceless references.
+    "floodlit": {"for": "cricket player stories, careers, comebacks, match recaps (dark navy, green numbers)", "bg": "#0a1117",
+                 "panel": "#111c24", "panel-hi": "#18262f", "accent": "#3ddc84", "accent-ink": "#04140b", "accent2": "#ff5a5a",
+                 "ink": "#ffffff", "muted": "#8fa3ad", "stripe": "#04140b", "display": "Montserrat"},
+    "headline": {"for": "cricket hot takes, records, form, controversy (black, orange, big condensed type)", "bg": "#0c0c0e",
+                 "panel": "#17171b", "panel-hi": "#212127", "accent": "#ff7a1a", "accent-ink": "#160c05", "accent2": "#ffc94d",
+                 "ink": "#ffffff", "muted": "#a7a7ad", "stripe": "#160c05", "display": "Barlow"},
+    # Trade card look (the Hardik trade reference): navy night, gold italic headlines, team colours on the photos.
+    "trade": {"for": "trades, auctions, signings, captaincy, team news (navy, gold italic headlines, team-tinted photos)",
+              "bg": "#070b18", "panel": "#0f1730", "panel-hi": "#16214a", "accent": "#FFC531", "accent-ink": "#140f02",
+              "accent2": "#3D7BFF", "ink": "#ffffff", "muted": "#9AA6C4", "stripe": "#140f02", "display": "Archivo Black"},
 }
+# Looks: how a voice video is built. "" is the investigation-file explainer; "photo-story" is the faceless cricket
+# story told over photos (player photos, cut-outs, scorecards) with big numbers and stat cards.
+LOOKS = {"photo-story", "trade-story", "stat-story"}
 DEFAULT_THEME = "hazard"
 SOUNDS = {"click": 0.5, "soft_click": 0.4, "tap": 0.45, "tick": 0.45, "pop": 0.4, "key": 0.35, "typing": 0.2, "ding": 0.32, "impact": 0.45}
 
@@ -127,12 +141,17 @@ def _theme_lines() -> str:
     return "\n".join(f"- {name}: {t['for']}" for name, t in THEMES.items())
 
 
-def plan_system() -> str:
-    return f"{_text('system.md')}\n\nThemes:\n{_theme_lines()}\n\n{_text('lessons.md')}"
+def _look(look: str, part: str) -> str:
+    path = VOICE_DIR / "looks" / f"{look}-{part}.md"
+    return f"\n\n{path.read_text(encoding='utf-8')}" if look in LOOKS and path.is_file() else ""
 
 
-def author_system() -> str:
-    return f"{_text('author.md')}\n\n{_text('lessons.md')}\n\n{_text('example.md')}"
+def plan_system(look: str = "") -> str:
+    return f"{_text('system.md')}\n\nThemes:\n{_theme_lines()}{_look(look, 'plan')}\n\n{_text('lessons.md')}"
+
+
+def author_system(look: str = "") -> str:
+    return f"{_text('author.md')}{_look(look, 'author')}\n\n{_text('lessons.md')}\n\n{_text('example.md')}"
 
 
 def remember(lesson: str) -> bool:
@@ -148,13 +167,15 @@ def remember(lesson: str) -> bool:
 
 
 def ask_claude(job_id: str, step: str, system: str, prompt: str, schema: dict[str, Any], cwd: Path | None = None,
-               read_files: bool = False) -> dict[str, Any]:
+               read_files: bool = False, model: str | None = None, effort: str | None = None) -> dict[str, Any]:
     """One headless Claude call with a schema-checked answer. The system prompt goes through a file: these briefs are
     too long for a Windows command line. Without `cwd` it runs in an empty folder, so no project settings load."""
     with tempfile.TemporaryDirectory(prefix="hf-voice-") as tmp:
         system_file = Path(tmp) / "system.md"
         system_file.write_text(system, encoding="utf-8")
-        cmd = [config.claude_executable(), "-p", "Do the task described in the input.", "--model", config.VOICE_MODEL,
+        # A chosen model runs alone at its own effort (a fallback equal to the model is rejected by the CLI).
+        how = ["--model", model, "--effort", effort or "medium"] if model else ["--model", config.VOICE_MODEL, *config.thinking()]
+        cmd = [config.claude_executable(), "-p", "Do the task described in the input.", *how,
                "--tools", "Read" if read_files else "", *(["--allowedTools", "Read"] if read_files else []),
                "--system-prompt-file", str(system_file), "--json-schema", json.dumps(schema), "--output-format", "json",
                "--strict-mcp-config", "--disable-slash-commands", "--no-session-persistence", "--setting-sources", ""]
@@ -278,7 +299,7 @@ def plan_job(job: Job, notes: str = "", revise: bool = False) -> tuple[Plan, lis
         parts.append("Creator's notes: " + notes.strip())
     if revise and job.plan is not None:
         parts += ["This is a REVISION. Current plan:", job.plan.model_dump_json()]
-    answer = ask_claude(job.id, "voice plan", plan_system(), "\n\n".join(parts), PLAN_SCHEMA)
+    answer = ask_claude(job.id, "voice plan", plan_system(job.style), "\n\n".join(parts), PLAN_SCHEMA)
     assets = [AssetSlot(slot=slug(a["slot"]), description=a["description"]) for a in answer["assets"] if slug(a["slot"])]
     if job.plan is not None:  # images already uploaded stay attached to their slots
         held = {a.slot: a.file for a in job.plan.assets_needed}
@@ -291,10 +312,13 @@ def plan_job(job: Job, notes: str = "", revise: bool = False) -> tuple[Plan, lis
         images = images[:1] if kind == "screen" else images  # one camera, one picture
         scenes.append(Scene(id=beat["id"], start=beat["start"], end=beat["end"], mode="fullframe", template=kind, reason=beat["reason"],
                             data={"title": beat["title"], "brief": beat["brief"], "images": images}))
+    scenes = tidy(scenes, job.captions, duration)
+    if job.style in LOOKS:  # photo stories: no picture more than twice (screenshots may be revisited)
+        limit_reuse(scenes)
+        assets = photo_requests(scenes, assets)
     used = {i for s in scenes for i in s.data["images"]}
     theme = answer["theme"] if answer["theme"] in THEMES else DEFAULT_THEME
-    plan = Plan(story=answer["story"], theme=theme, scenes=tidy(scenes, job.captions, duration),
-                assets_needed=[a for a in assets if a.slot in used])
+    plan = Plan(story=answer["story"], theme=theme, scenes=scenes, assets_needed=[a for a in assets if a.slot in used])
     return plan, apply_corrections(job.captions, answer["corrections"])
 
 
@@ -305,7 +329,10 @@ def slot_file(job: Job, slot: str) -> Path | None:
     assert job.plan is not None
     entry = next((a for a in job.plan.assets_needed if a.slot == slot), None)
     path = store.job_dir(job.id) / entry.file if entry and entry.file else None
-    return path if path and path.exists() else None
+    if path and path.exists():
+        return path
+    up = fallback_slot(slot)  # a second photo nobody sent: the first one stands in
+    return slot_file(job, up) if up else None
 
 
 def kind_of(job: Job, scene: Scene) -> str:
@@ -379,7 +406,7 @@ def _ask_scene(job: Job, scene: Scene, prompt: str, images: list[str]) -> dict[s
             source = slot_file(job, Path(name).stem)
             if source:
                 shutil.copyfile(source, work / name)
-        system = _text("screen.md") if screen else author_system()
+        system = _text("screen.md") if screen else author_system(job.style)
         schema = SCREEN_SCHEMA if screen else STORY_SCHEMA
         return ask_claude(job.id, f"voice {'screen' if screen else 'scene'}", system, prompt, schema, work, bool(images))
 
@@ -653,14 +680,16 @@ def build(job: Job, ratio: Ratio) -> tuple[dict[str, Any], list[dict[str, Any]],
         if kind_of(job, scenes[i + 1]) == "screen":
             left["transition"] = {"rightId": right["id"], "preset": "zoom_punch", "durationUs": TRANSITION_US}
         elif kind_of(job, scenes[i]) == "screen":
-            left["transition"] = {"rightId": right["id"], "preset": ("whip_left", "whip_up")[i % 2], "durationUs": TRANSITION_US}
+            left["transition"] = {"rightId": right["id"], "preset": "whip_left", "durationUs": TRANSITION_US}  # one direction, never ping-pong
         cues.append((boundary / 1e6, "soft_click", 0.3))
     project_len = sum(c["outUs"] - c["inUs"] for c in clips)
     captions = _caption_titles(job, project_len, [], MAX_TITLES - len(titles))
     for cue in captions:
         cue["wordStyle"] = {"pattern": "alternating", "secondaryColor": theme["accent"].upper()}
+        if job.style == "stat-story":  # the stat pages are condensed caps: the captions match them
+            cue["font"] = "anton"
     spans = [(x["startUs"], x["endUs"]) for x in images + titles]
-    captions = [c for c in captions if _max_active(spans + [(c["startUs"], c["endUs"])]) <= MAX_LAYERS]
+    captions = _fit_captions(captions, spans)
     if len(captions) < len(job.captions):
         warnings.append(f"{len(job.captions) - len(captions)} captions left out to stay within the app's text limit")
     voice = add("voice", jdir / job.video.file)

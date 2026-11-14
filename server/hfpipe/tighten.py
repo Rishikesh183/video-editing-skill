@@ -9,6 +9,7 @@ caption's opening (the first attempt is cut). Nothing is cut inside speech.
 import re
 import subprocess
 from dataclasses import dataclass
+from difflib import SequenceMatcher
 from pathlib import Path
 
 from .config import tool
@@ -43,6 +44,21 @@ def _words(text: str) -> list[str]:
     return re.sub(r"[^a-z ]", "", text.lower()).split()
 
 
+RETAKE_GAP = 4.0  # seconds between two attempts at the same sentence
+
+
+def is_retake(earlier: str, later: str) -> bool:
+    """True when `later` says `earlier` again: the same opening (a restart, even reworded a little) or the same statement
+    repeated. The later attempt is kept, the creator's usual best take."""
+    a, b = _words(earlier), _words(later)
+    if min(len(a), len(b)) < 3:
+        return False
+    head = SequenceMatcher(None, a[:6], b[:6]).ratio()
+    whole = SequenceMatcher(None, a, b).ratio()
+    # An abandoned attempt is the shorter one; then a slightly reworded opening still counts.
+    return head >= 0.7 or (head >= 0.65 and len(a) <= len(b)) or (len(a) >= 4 and whole >= 0.75)
+
+
 def plan_cuts(gaps: list[tuple[float, float]], captions: list[Cue], keep: float = 0.25,
               retakes: bool = True) -> list[Cut]:
     """Cuts: the middle of each long silence (keeping `keep` s of breath on both sides), filler-only
@@ -51,10 +67,11 @@ def plan_cuts(gaps: list[tuple[float, float]], captions: list[Cue], keep: float 
     spoken = [c for c in captions if c.text.strip() and not FILLER_ONLY.match(c.text)]
     cuts += [Cut(c.start, c.end, f"filler: {c.text.strip()[:30]}") for c in captions if FILLER_ONLY.match(c.text)]
     if retakes:
-        for prev, cur in zip(spoken, spoken[1:]):
-            a, b = _words(prev.text)[:4], _words(cur.text)[:4]
-            if len(a) >= 4 and a == b and cur.start - prev.end < 3.0:
-                cuts.append(Cut(prev.start, cur.start, f"retake: {' '.join(a)}"))
+        for i, cur in enumerate(spoken):
+            for prev in spoken[max(0, i - 2):i]:  # the attempt just before, or the one before that
+                if cur.start - prev.end < RETAKE_GAP and is_retake(prev.text, cur.text):
+                    cuts.append(Cut(prev.start, cur.start, f"retake: {' '.join(_words(prev.text)[:4])}"))
+                    break
     cuts.sort(key=lambda c: c.start)
     merged: list[Cut] = []
     for c in cuts:
@@ -96,7 +113,9 @@ def render(video: Path, cuts: list[Cut], duration: float, dest: Path) -> Path:
         keeps.append((cursor, duration))
     parts = []
     for i, (a, b) in enumerate(keeps):
-        parts.append(f"[0:v]trim={a:.3f}:{b:.3f},setpts=PTS-STARTPTS[v{i}];[0:a]atrim={a:.3f}:{b:.3f},asetpts=PTS-STARTPTS[a{i}]")
+        fade = min(0.025, (b - a) / 4)
+        parts.append(f"[0:v]trim={a:.3f}:{b:.3f},setpts=PTS-STARTPTS[v{i}];[0:a]atrim={a:.3f}:{b:.3f},asetpts=PTS-STARTPTS,"
+                     f"afade=t=in:d={fade:.3f},afade=t=out:st={max(0.0, b - a - fade):.3f}:d={fade:.3f}[a{i}]")
     joined = "".join(f"[v{i}][a{i}]" for i in range(len(keeps)))
     graph = ";".join(parts) + f";{joined}concat=n={len(keeps)}:v=1:a=1[v][a]"
     tmp = dest.with_suffix(".partial.mp4")

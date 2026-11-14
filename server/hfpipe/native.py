@@ -13,24 +13,35 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable
 
-from . import decor
+from . import board, decor, halfscreen, qa
 from .models import Scene
 
-NATIVE_FULLFRAME = {"photo-full", "photo-behind", "photo-frames", "text-punch", "stat-count", "split", "news-cards"}
-NATIVE_OVERLAY = {"photo-overlay", "headline", "player-cutout"}
-TEXT_MOMENTS = {"text-punch", "stat-count", "headline"}  # big on-screen text: captions step aside
+NATIVE_FULLFRAME = {"photo-full", "photo-behind", "photo-frames", "text-punch", "stat-count", "split", "news-cards",
+                    board.BOARD}
+NATIVE_OVERLAY = {"photo-overlay", "headline", "player-cutout"} | qa.QA_TEMPLATES | halfscreen.TEMPLATES
+TEXT_MOMENTS = {"text-punch", "stat-count", "headline", board.BOARD}  # big on-screen text: captions step aside
 VIDEO_ID = "video-src"
 SECOND = 1_000_000
 ANTON = "anton"
-# Type system (all bundled in the app): heavy display for payoffs/numbers, geometric bold for lines,
-# clean grotesk for labels, condensed for broadcast straps. EM = average glyph width in em (bold).
-DISPLAY, HEAD, LABEL, STRAP = "archivo_black", "montserrat", "inter", "barlow_condensed"
-EM = {DISPLAY: 0.7, HEAD: 0.66, LABEL: 0.62, STRAP: 0.42, ANTON: 0.45}
+# Type system (all bundled in the app, all OFL), as sports broadcasts and the strongest Shorts use it: a tall condensed
+# display face for payoffs and numbers, a black-weight geometric sans for lines and captions, a condensed face for
+# labels and straps. EM = average glyph width in em.
+DISPLAY, HEAD, LABEL, STRAP = ANTON, "montserrat_black", "barlow_condensed", "barlow_condensed"
+EM = {"archivo_black": 0.7, "montserrat": 0.66, "montserrat_black": 0.7, "inter": 0.62, "barlow_condensed": 0.42, ANTON: 0.45}
 RED, NAVY = "#E10600", "#0B1026"
 ORANGE, YELLOW, INK = "#FF7A1A", "#FFD23F", "#111111"
 POLAROID = {"border": 10.0, "bottom": 34.0, "color": "#FFFFFF", "shadowOpacity": 0.55, "shadowBlur": 18.0,
             "shadowX": 0.0, "shadowY": 10.0, "shadowColor": "#000000"}
 SLIDE_US = 500_000  # entrances: long enough to read as a glide, not a jump
+# photo-behind: the creator keeps talking inside a red-ringed circle set into the photo (a broadcast "window"). The
+# creator's video stays the main track (shrunk and centred on the face) and the photo is an overlay with a round hole,
+# so the phone preview stays one video stream. "cutout" brings back the old shrink-aside person cut-out.
+PHOTO_BEHIND = "circle"
+PIP = {True: (0.73, 0.25, 0.48), False: (0.79, 0.31, 0.44)}  # by portrait: circle centre x, y, diameter / short side
+PIP_RING = 7.0  # ring width, 720-high canvas units
+PIP_FACE = 0.40  # face height / circle diameter: head and shoulders, like a broadcast window
+PIP_LIFT = 0.10  # the face sits this much of the diameter above the circle's centre, leaving room for shoulders
+TYPICAL_FACE = (0.42, 0.2, 0.58, 0.46)  # canvas box when face tracking found nothing
 STRAP_CLEARANCE = 0.085  # from the strap's centre to the top of the head, with its sub-line in between
 
 AddMedia = Callable[[str], str | None]
@@ -48,6 +59,9 @@ class Media:
     workdir: Path
     cutout: AddMedia = lambda slot: None    # photo slot -> background-removed PNG source id
     size: Callable[[str], tuple[int, int]] = lambda source_id: (1, 1)  # source pixel size
+    subject: Callable[[str], Box | None] = lambda source_id: None  # biggest face on a photo source (photo fractions)
+    cutout_file: Callable[[str], Path | None] = lambda slot: None  # photo slot -> background-removed PNG on disk
+    photo_file: Callable[[str], Path | None] = lambda slot: None  # photo slot -> the photo on disk
 
 
 @dataclass
@@ -175,9 +189,15 @@ def _title(tid: str, text: str, start: int, end: int, y: float, size: float, **e
     return t
 
 
-def _plate(background: str, padding: float = 12.0) -> dict[str, Any]:
+# Small labels (kickers, names under photos) are bold condensed type with an outline, never black text on a small
+# yellow or white plate: the creator found that look cheap. 30 keeps them readable on a phone.
+LABEL_SIZE = 30.0
+PLATE_PADDING = 6.0  # tight, like broadcast plates: a fat plate looks cheap and runs into the next line
+
+
+def _plate(background: str, padding: float = PLATE_PADDING) -> dict[str, Any]:
     """Dark type on a light plate: no outline (an outline on a plate reads as smudge)."""
-    return {"background": background, "backgroundOpacity": 1.0, "padding": padding, "cornerRadius": 6.0,
+    return {"background": background, "backgroundOpacity": 1.0, "padding": padding, "cornerRadius": 4.0,
             "strokeColor": "#000000", "strokeWidth": 0.0}
 
 
@@ -185,10 +205,9 @@ def _kicker(scene: Scene, start: int, end: int, y: float, portrait: bool = True)
     text = str(scene.data.get("kicker") or "").strip()
     if not text:
         return []
-    # The plate is as wide as its wrap width, so it hugs the word rather than spanning the frame.
-    width = _text_px(text[:40].upper(), 22.0, LABEL) / (720 * (9 / 16 if portrait else 16 / 9)) + 0.09
-    return [_title(f"kk-{scene.id}", text[:40], start, end, y, 22.0, color=INK, wrapWidth=round(min(0.8, width), 4), font=LABEL,
-                   decoration=_plate(YELLOW), entrance={"preset": "slide_down", "durationUs": SLIDE_US})]
+    width = _text_px(text[:40].upper(), LABEL_SIZE, LABEL) / (720 * (9 / 16 if portrait else 16 / 9)) + 0.04
+    return [_title(f"kk-{scene.id}", text[:40], start, end, y, LABEL_SIZE, color=YELLOW, wrapWidth=round(min(0.86, width), 4),
+                   font=LABEL, entrance={"preset": "slide_down", "durationUs": SLIDE_US})]
 
 
 def _lower_third(scene: Scene, start: int, end: int, portrait: bool, x: float, y: float,
@@ -231,8 +250,10 @@ def _lower_third(scene: Scene, start: int, end: int, portrait: bool, x: float, y
 
 # Text is measured with the real (bold) font files, at the app's design scale (size = px at 720 high), so a
 # line we plan as one line never wraps in the app. Widths are compared with a safety margin for the outline.
-_FONT_FILES = {DISPLAY: ("ArchivoBlack-Regular.ttf", None), HEAD: ("Montserrat.ttf", b"Bold"),
-               LABEL: ("Inter.ttf", b"Bold"), STRAP: ("BarlowCondensed-Bold.ttf", None), ANTON: ("Anton-Regular.ttf", None)}
+_FONT_FILES = {"archivo_black": ("ArchivoBlack-Regular.ttf", None), "montserrat": ("Montserrat.ttf", b"Bold"),
+               "montserrat_black": ("Montserrat.ttf", b"Black"), "poppins": ("Montserrat.ttf", b"SemiBold"),
+               "inter": ("Inter.ttf", b"Bold"), "barlow_condensed": ("BarlowCondensed-Bold.ttf", None),
+               ANTON: ("Anton-Regular.ttf", None)}
 _FIT_MARGIN = 0.9
 _font_cache: dict[tuple[str, int], Any] = {}
 
@@ -352,13 +373,15 @@ def _text_block(scene: Scene, start: int, end: int, portrait: bool, centre: floa
     data = scene.data
     text, highlight = _words(data)
     style = data.get("style") if data.get("style") in ("typewriter", "slam", "reveal") else "typewriter"
-    size = _fit_size(text, portrait, 46.0 if highlight else 60.0, lines=2 if len(text) > 14 else 1)
-    lines = _lines(text, size, portrait)
+    # One condensed family for the whole block (lead-in and payoff): mixing a wide geometric lead-in with a
+    # condensed payoff read as two designs stacked (creator, Nov 2026).
+    size = _fit_size(text, portrait, 44.0 if highlight else 60.0, lines=2 if len(text) > 14 else 1, font=DISPLAY)
+    lines = _lines(text, size, portrait, font=DISPLAY)
     block = lines * size * 1.3 / 720
     hl_size = _fit_size(highlight, portrait, 76.0, lines=1, font=DISPLAY) if highlight else 0
-    if highlight and size > hl_size * 0.8:  # the payoff always reads bigger than the lead-in
-        size = max(20.0, round(hl_size * 0.8))
-        lines = _lines(text, size, portrait)
+    if highlight and size > hl_size * 0.62:  # the payoff always reads clearly bigger than the lead-in
+        size = max(20.0, round(hl_size * 0.62))
+        lines = _lines(text, size, portrait, font=DISPLAY)
         block = lines * size * 1.3 / 720
     total = block + (hl_size * 1.5 / 720 if highlight else 0)
     head = 0.07 if data.get("kicker") else 0.0
@@ -389,7 +412,7 @@ def _text_block(scene: Scene, start: int, end: int, portrait: bool, centre: floa
             main_clip["pointEffects"] = (main_clip.get("pointEffects", []) + _point("flash", hit, 200_000, 0.5, length)
                                          + _point("shake", hit, 380_000, 0.6, length))
     m.titles += _kicker(scene, start + 100_000, end, round(top - 0.055, 4), portrait)
-    m.titles.append(_title(f"tp-{scene.id}", text, at, end, round(main_y, 4), size, entrance=entrance))
+    m.titles.append(_title(f"tp-{scene.id}", text, at, end, round(main_y, 4), size, font=DISPLAY, entrance=entrance))
 
     if highlight:
         hl_at = min(end - 600_000, at + reveal + 150_000)
@@ -402,6 +425,104 @@ def _text_block(scene: Scene, start: int, end: int, portrait: bool, centre: floa
     elif style == "typewriter":
         m.cues.append((at + reveal, "ding", 0.35))
     m.bottom = top + total
+    return m
+
+
+def porthole(face: Box | None, portrait: bool, aspect: float, canvas: tuple[int, int],
+             left: bool = False) -> tuple[dict, dict]:
+    """(clip geometry, photo mask) for the speaking circle: the face is centred in the circle at head-and-shoulders
+    size, and the video always fills the whole circle. `face` is the canvas box at full size; `left` mirrors the
+    circle to the top-left corner."""
+    w, h = canvas
+    c = w / h
+    cx, cy, dia = PIP[portrait]
+    if left:
+        cx = 1 - cx
+    r = dia * min(w, h) / 2
+    rx, ry = r / w, r / h
+    wide = aspect > c
+    if abs(aspect - c) / c < 0.1:  # cover, as the export fits a same-shape video
+        fw, fh = (aspect / c, 1.0) if wide else (1.0, c / aspect)
+    else:  # contain
+        fw, fh = (1.0, c / aspect) if wide else (aspect / c, 1.0)
+    f = face or TYPICAL_FACE
+    fcx, fcy, size = (f[0] + f[2]) / 2, (f[1] + f[3]) / 2, max(0.04, f[3] - f[1])
+    s = max(PIP_FACE * 2 * ry / size, 2 * rx / fw, 2 * ry / fh, 0.1)
+    # A face near the frame edge leaves too little picture on one side to centre it: zoom in a little (up to 35%)
+    # rather than slide the face off-centre.
+    lift = PIP_LIFT * 2 * ry
+    room = [rx / (fw / 2 - abs(fcx - 0.5)) if fw / 2 > abs(fcx - 0.5) else 4.0,
+            (ry + lift) / (fh / 2 - (fcy - 0.5)) if fh / 2 > fcy - 0.5 else 4.0,
+            (ry - lift) / (fh / 2 + (fcy - 0.5)) if fh / 2 > 0.5 - fcy else 4.0]
+    s = max(s, min(max(room), s * 1.35))
+    gx = cx - (fcx - 0.5) * s
+    gy = cy - lift - (fcy - 0.5) * s
+    gx = min(max(gx, cx + rx - fw * s / 2), cx - rx + fw * s / 2)  # no gap inside the circle
+    gy = min(max(gy, cy + ry - fh * s / 2), cy - ry + fh * s / 2)
+    geometry = {"scale": round(min(s, 4.0), 4), "x": round(min(max(gx, 0.0), 1.0), 4), "y": round(min(max(gy, 0.0), 1.0), 4)}
+    mask = {"shape": "circle", "size": dia, "x": cx, "y": cy, "invert": True, "stroke": PIP_RING, "strokeColor": RED}
+    return geometry, mask
+
+
+def _canvas_crop(size: tuple[int, int], canvas: tuple[int, int], subject: Box | None = None) -> dict[str, float]:
+    """Crop of a photo to the canvas shape, so a full-canvas overlay covers it edge to edge. Keeps the subject's face
+    in frame when there is one; otherwise centred across, and weighted to the top on tall photos (heads are up there)."""
+    pa, c = size[0] / max(1, size[1]), canvas[0] / canvas[1]
+    if pa > c:
+        keep = c / pa
+        centre = (subject[0] + subject[2]) / 2 if subject else 0.5
+        left = min(max(centre - keep / 2, 0.0), 1 - keep)
+        return {"left": round(left, 4), "right": round(1 - keep - left, 4), "top": 0.0, "bottom": 0.0}
+    keep = pa / c
+    centre = (subject[1] + subject[3]) / 2 if subject else keep * 0.45 + (1 - keep) * 0.25
+    top = min(max(centre - keep * 0.45, 0.0), 1 - keep)
+    return {"left": 0.0, "right": 0.0, "top": round(top, 4), "bottom": round(1 - keep - top, 4)}
+
+
+def _on_canvas(box: Box, crop: dict[str, float]) -> Box:
+    """A photo-fraction box mapped through a crop to canvas fractions."""
+    kw, kh = 1 - crop["left"] - crop["right"], 1 - crop["top"] - crop["bottom"]
+    return ((box[0] - crop["left"]) / kw, (box[1] - crop["top"]) / kh, (box[2] - crop["left"]) / kw, (box[3] - crop["top"]) / kh)
+
+
+def _circle_side(subject: Box | None, portrait: bool, canvas: tuple[int, int]) -> bool:
+    """True to put the circle top-left: whichever top corner covers less of the photo's subject (right by default)."""
+    if subject is None:
+        return False
+    w, h = canvas
+    cx, cy, dia = PIP[portrait]
+    rx, ry = dia * min(w, h) / 2 / w, dia * min(w, h) / 2 / h
+
+    def cover(x: float) -> float:
+        ox = max(0.0, min(subject[2], x + rx) - max(subject[0], x - rx))
+        oy = max(0.0, min(subject[3], cy + ry) - max(subject[1], cy - ry))
+        return ox * oy
+
+    return cover(1 - cx) < cover(cx)
+
+
+def speaking_circle(scene: Scene, start: int, length: int, portrait: bool, aspect: float, photo: str,
+                    media: Media) -> Moment:
+    """The creator talks inside a red-ringed circle set into the photo, same source time as the voice."""
+    m = Moment()
+    seen = media.subject(photo)
+    crop = _canvas_crop(media.size(photo), media.canvas, seen)
+    subject = _on_canvas(seen, crop) if seen else None
+    if subject:  # the head and hair above the detected face count too
+        subject = (subject[0], subject[1] - (subject[3] - subject[1]) * 0.5, subject[2], subject[3])
+    geometry, mask = porthole(media.face(start, start + length), portrait, aspect, media.canvas,
+                              _circle_side(subject, portrait, media.canvas))
+    m.main = {"id": f"pip-{scene.id}", "sourceId": VIDEO_ID, "inUs": start, "outUs": start + length, "muted": True,
+              "geometry": geometry}
+    m.images.append({"id": f"ph-{scene.id}", "sourceId": photo, "startUs": start, "endUs": start + length,
+                     "x": 0.5, "y": 0.5, "width": 1.0, "crop": crop,
+                     "effects": {"look": "cricket", "lookAmount": 0.7}, "mask": mask,
+                     "entrance": {"preset": "fade", "durationUs": 250_000}, "exit": {"preset": "fade", "durationUs": 200_000}})
+    # The strap sits above the caption band (captions from about 0.68 in 9:16).
+    imgs, titles, cues = _lower_third(scene, start + 500_000, start + length, portrait, 0.5, 0.56 if portrait else 0.72, media)
+    m.images += imgs
+    m.titles += titles
+    m.cues += [(start, "shutter", 0.45)] + cues
     return m
 
 
@@ -587,7 +708,7 @@ def _pills(scene: Scene, start: int, end: int, ys: list[float], portrait: bool, 
         size = _fit_size(text, portrait, 24.0, lines=1, font=LABEL, span=0.7 if portrait else 0.4)
         m.titles.append(_title(f"pl-{scene.id}-{i}", text, at, end, ys[i], size, x=x, font=LABEL, capitalize=False,
                                color="#FFFFFF" if key else INK, wrapWidth=0.9,
-                               decoration={**_plate(RED if key else "#FFFFFF", 10.0), "cornerRadius": 22.0},
+                               decoration={**_plate(RED if key else "#FFFFFF", 5.0), "cornerRadius": 22.0},
                                entrance={"preset": "pop", "durationUs": 300_000}))
         m.cues.append((at, "impact" if key else "pop", 0.4))
         arrow = media.decor("arrow") if badge and i == 0 else None
@@ -711,13 +832,13 @@ def _news_cards(scene: Scene, start: int, length: int, portrait: bool, direction
         tag = str(card.get("tag") or "").strip()[:20]
         if tag:
             m.titles.append(_title(f"ng-{scene.id}-{i}", tag, at + 300_000, end, round(edge + 0.005, 4), 24.0, x=cx,
-                                   font=DISPLAY, color="#FFFFFF", decoration=_plate(RED, 10.0),
+                                   font=DISPLAY, color="#FFFFFF", decoration=_plate(RED, 5.0),
                                    entrance={"preset": "slide_up", "durationUs": 400_000}))
         if text:
             m.titles.append(_title(f"nt-{scene.id}-{i}", text, at + 450_000, end, round(edge + 0.035 + text_h / 2, 4),
                                    text_size, x=cx, font=LABEL,
                                    capitalize=False, color="#FFFFFF", wrapWidth=round(width, 4),
-                                   decoration=_plate(NAVY, 10.0), entrance={"preset": "fade", "durationUs": 400_000}))
+                                   decoration=_plate(NAVY, 5.0), entrance={"preset": "fade", "durationUs": 400_000}))
         m.cues += [(at, "whoosh", 0.45), (at + 300_000, "pop", 0.35)]
     return m
 
@@ -768,7 +889,7 @@ def _duel(scene: Scene, start: int, length: int, portrait: bool, ids: list[str],
         if i < len(labels) and str(labels[i]).strip():
             m.titles.append(_title(f"lb-{scene.id}-{i}", str(labels[i])[:40], at + 500_000, end, round(min(0.95, label_y), 4),
                                    _fit_size(str(labels[i])[:40], portrait, 26.0, lines=1, font=DISPLAY, span=0.8),
-                                   x=cx, font=DISPLAY, color="#FFFFFF", decoration=_plate(color, 10.0),
+                                   x=cx, font=DISPLAY, color="#FFFFFF", decoration=_plate(color, 5.0),
                                    entrance={"preset": "slide_up", "durationUs": 350_000}))
         m.cues += [(at, "whoosh", 0.45)]
     vs_y = top + (0.92 - top - 0.14) / 2 + 0.14 / 2 + 0.02 if portrait else 0.53  # middle of the gap, below plate one
@@ -790,10 +911,45 @@ def build(scene: Scene, start: int, length: int, portrait: bool, aspect: float, 
     direction = str(data.get("pan") or ("right" if index % 2 == 0 else "left"))
     m = Moment()
 
+    if kind in qa.QA_TEMPLATES:  # quick-fire Q&A over the full face video
+        face = media.face(start, end)
+        media.workdir.mkdir(parents=True, exist_ok=True)
+        if kind == "qa-choice":
+            slot = str(data.get("photo") or "")
+            m.images, m.titles, m.cues = qa.choice(scene.id, data, start, end, portrait, media.canvas, face,
+                                                   media.workdir, media.still, media.cutout_file(slot) if slot else None)
+        elif kind == "qa-reveal":
+            logo, slot = str(data.get("logo") or ""), str(data.get("photo") or "")
+            m.images, m.titles, m.cues = qa.reveal(scene.id, data, start, end, portrait, media.canvas, face, media.workdir,
+                                                   media.still, media.photo_file(logo) if logo else None,
+                                                   media.cutout_file(slot) if slot else None)
+        else:
+            m.images, m.titles, m.cues = qa.title(scene.id, data, start, end, portrait, media.canvas, face,
+                                                  media.workdir, media.still)
+        return m, ""
+
+    if kind == board.BOARD:  # ratings / stats lists: the paper board, one per player or item
+        media.workdir.mkdir(parents=True, exist_ok=True)
+        slot = str(data.get("photo") or "")
+        data = dict(data)
+        if slot and not str(data.get("name") or "").strip():
+            data["name"] = slot.replace("_", " ")
+        if not any(str(data.get(k) or "").strip() for k in ("title", "name")) and not board.lines_of(data):
+            return None, "empty board"
+
+        def fit(text: str, size: float, span: float) -> float:
+            return _fit_size(text, portrait, size, lines=1, font=DISPLAY, span=span)
+
+        m.main, m.images, m.titles, m.cues = board.build(scene.id, data, start, length, media.canvas, media.workdir,
+                                                         media.still, media.cutout_file(slot) if slot else None, fit)
+        return m, ""
+
     if kind in ("photo-full", "photo-behind"):
         photo = media.photo(str(data.get("photo") or ""))
         if photo is None:
             return None, "photo missing"
+        if kind == "photo-behind" and PHOTO_BEHIND == "circle":
+            return speaking_circle(scene, start, length, portrait, aspect, photo, media), ""
         m.main = _photo_clip(f"bg-{scene.id}", photo, length, direction)
         if kind == "photo-behind":
             m.images.append(face_aside(scene.id, start, length, portrait, aspect))
@@ -842,8 +998,7 @@ def build(scene: Scene, start: int, length: int, portrait: bool, aspect: float, 
             if i < len(labels) and str(labels[i]).strip():
                 below = y + _height(media, source_id, width) / 2 + 34 / 720 + 0.025  # under the polaroid strip
                 m.titles.append(_title(f"lb-{scene.id}-{i}", str(labels[i])[:40], at + land, end,
-                                       round(min(0.95, below), 4), 22.0, x=x, color=INK, font=LABEL,
-                                       decoration=_plate("#FFFFFF", 10.0),
+                                       round(min(0.95, below), 4), LABEL_SIZE, x=x, color="#FFFFFF", font=LABEL,
                                        entrance={"preset": "slide_up", "durationUs": 400_000}))
             m.cues += [(at, "swoosh_up", 0.4), (at + land - 150_000, "shutter", 0.45)]
         title = str(data.get("title") or "").strip()
@@ -891,6 +1046,10 @@ def build(scene: Scene, start: int, length: int, portrait: bool, aspect: float, 
         m.main = (_backdrop(scene, start, length, direction, portrait, media) if data.get("bg") in ("face", "field")
                   else _stage(scene, length, direction, portrait, index, media))
         count = min(1_500_000, max(600_000, (length - 600_000) // 2))
+        # A rating or a small score ("3/10", "2 wickets") lands as itself: counting 0, 1, 2 reads as wrong numbers.
+        slam = decimals == 0 and abs(value) <= 10
+        if slam:
+            count = 350_000
         at = start + 250_000
         landed = at + count
         y = (0.22 if portrait else 0.25) if _has_visual(scene) else (0.42 if portrait else 0.44)
@@ -921,8 +1080,9 @@ def build(scene: Scene, start: int, length: int, portrait: bool, aspect: float, 
             m.cues += cues
         m.titles += _kicker(scene, start + 100_000, end, y - size * 0.75 / 720 - 0.05, portrait)
         m.titles.append(_title(f"st-{scene.id}", final, at, end, y, size, color=YELLOW, wrapWidth=0.95, font=DISPLAY,
-                               entrance={"preset": "count_up", "durationUs": count},
-                               counter={"from": 0.0, "to": value, "decimals": decimals, "prefix": prefix, "suffix": suffix},
+                               entrance={"preset": "slam" if slam else "count_up", "durationUs": count},
+                               **({} if slam else {"counter": {"from": 0.0, "to": value, "decimals": decimals,
+                                                               "prefix": prefix, "suffix": suffix}}),
                                decoration={"strokeColor": "#000000", "strokeWidth": 5.0}))
         if label:
             m.titles.append(_title(f"sl-{scene.id}", label[:60], landed, end, round(y + size * 0.62 / 720 + 0.045, 4),
@@ -930,7 +1090,7 @@ def build(scene: Scene, start: int, length: int, portrait: bool, aspect: float, 
                                    entrance={"preset": "slide_up", "durationUs": SLIDE_US}))
         length_us = m.main["outUs"] - m.main["inUs"]
         m.main["pointEffects"] = m.main.get("pointEffects", []) + _point("flash", landed - start, 200_000, 0.45, length_us)
-        m.cues += [(at, "riser", 0.35), (landed, "impact", 0.6), (landed + 50_000, "ding", 0.35)]
+        m.cues += ([] if slam else [(at, "riser", 0.35)]) + [(landed, "impact", 0.6), (landed + 50_000, "ding", 0.35)]
         if data.get("cheer"):
             m.cues.append((landed + 100_000, "crowd_cheer", 0.35))
         return m, ""
@@ -976,10 +1136,10 @@ def build(scene: Scene, start: int, length: int, portrait: bool, aspect: float, 
                      {"timeUs": length, "scale": 1.06, "x": 0.5, "rotation": 0.0}],
         })
         name = str(data.get("caption") or "").strip()[:40]
-        if name:  # name on a yellow plate at the card's lower edge (photo assumed ~4:3)
+        if name:  # name at the card's lower edge (photo assumed ~4:3)
             edge = y + width * 0.375 * media.canvas[0] / media.canvas[1]
-            m.titles.append(_title(f"tx-{scene.id}", name, start + 500_000, end, round(min(0.86, edge), 4), 22.0,
-                                   x=x, color=INK, font=LABEL, decoration=_plate(YELLOW),
+            m.titles.append(_title(f"tx-{scene.id}", name, start + 500_000, end, round(min(0.86, edge), 4), LABEL_SIZE,
+                                   x=x, color="#FFFFFF", font=LABEL,
                                    entrance={"preset": "slide_up", "durationUs": 400_000}))
         m.cues += [(start, "whoosh", 0.45), (start + 450_000, "shutter", 0.5)]
         return m, ""

@@ -66,7 +66,7 @@ still = config.DATA / "e2e-still.png"
 subprocess.run([config.tool("ffmpeg"), "-v", "error", "-y", "-ss", "3", "-i", str(video), "-frames:v", "1", str(still)], check=True)
 for slot in job["missing_assets"]:
     with still.open("rb") as f:
-        client.post(f"/jobs/{job['id']}/assets/{slot}?save_to_library=false", files={"photo": ("still.png", f, "image/png")}).raise_for_status()
+        client.post(f"/jobs/{job['id']}/assets/{slot}", files={"photo": ("still.png", f, "image/png")}).raise_for_status()
 print("photos supplied for", job["missing_assets"])
 
 t0 = time.time()

@@ -13,7 +13,7 @@ from typing import Any
 from . import config, native
 from .cues import cues
 from .models import CANVAS, ORIENT, Job, Ratio, RenderResult, Scene
-from .plan import slug
+from .plan import fallback_slot, slug
 from .sfx import calm, finish
 from .store import job_dir
 
@@ -99,8 +99,16 @@ def shared_fingerprint() -> str:
     return h.hexdigest()
 
 
-def photo_file(job: Job, slot: str) -> Path | None:
-    """A job upload wins over the shared library."""
+def photo_file(job: Job, slot: str, fallback: bool = True) -> Path | None:
+    """This job's own upload (no photo is shared between videos). A cut-out or second-photo slot nobody filled borrows the plain
+    photo (x_cutout_alt2 -> x_cutout -> x) unless `fallback` is off (the app's "still needed" check)."""
+    found = _own_photo(job, slot)
+    if found is None and fallback and (up := fallback_slot(slot)) is not None:
+        return photo_file(job, up)
+    return found
+
+
+def _own_photo(job: Job, slot: str) -> Path | None:
     if job.plan:
         for a in job.plan.assets_needed:
             if a.slot == slot and a.file and (job_dir(job.id) / a.file).exists():
@@ -109,8 +117,7 @@ def photo_file(job: Job, slot: str) -> Path | None:
     for earlier in sorted((job_dir(job.id) / "assets").glob(f"{slot}.*")):
         if earlier.suffix.lower() in (".png", ".jpg", ".jpeg", ".webp"):
             return earlier
-    lib = config.LIBRARY / f"{slot}.png"
-    return lib if lib.exists() else None
+    return None
 
 
 def run_hyperframes(project: Path, output: Path, variables_file: Path) -> None:
@@ -120,9 +127,11 @@ def run_hyperframes(project: Path, output: Path, variables_file: Path) -> None:
         "-o", str(output), "--quality", "delivery", "--quiet",
         "--variables-file", str(variables_file), "--strict-variables",
     ]
-    proc = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", env=env, timeout=1800)
-    if proc.returncode != 0 or not output.exists():
-        raise TemplateError(f"hyperframes render failed: {(proc.stderr or proc.stdout)[-800:]}")
+    for attempt in range(2):  # a render can die silently when the PC is short of memory: try once more
+        proc = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", env=env, timeout=1800)
+        if proc.returncode == 0 and output.exists():
+            return
+    raise TemplateError(f"hyperframes render failed (exit {proc.returncode}): {(proc.stderr or proc.stdout)[-800:] or 'no output'}")
 
 
 def render_scene(job: Job, scene: Scene, ratio: Ratio) -> RenderResult:
@@ -224,8 +233,27 @@ def _slots(value: Any) -> list[str]:
     return [slug(str(v)) for v in value or [] if str(v).strip()] if isinstance(value, list) else []
 
 
+def already_cut(photo: Path) -> bool:
+    """A PNG whose border is mostly transparent is a finished cut-out (background removed by the creator)."""
+    try:
+        from PIL import Image
+
+        with Image.open(photo) as im:
+            if im.mode not in ("RGBA", "LA", "P") or (im.mode == "P" and "transparency" not in im.info):
+                return False
+            alpha = im.convert("RGBA").getchannel("A")
+            w, h = alpha.size
+            edge = [alpha.getpixel((x, y)) for x in range(0, w, max(1, w // 40)) for y in (0, h - 1)]
+            edge += [alpha.getpixel((x, y)) for y in range(0, h, max(1, h // 40)) for x in (0, w - 1)]
+            return sum(a < 16 for a in edge) >= 0.6 * len(edge)
+    except Exception:  # noqa: BLE001
+        return False
+
+
 def cutout_file(photo: Path) -> Path:
     """Player cut-out (transparent PNG) via HyperFrames' local background removal, cached by photo hash."""
+    if already_cut(photo):  # the creator sent a ready cut-out: use it as it is
+        return photo
     digest = hashlib.sha256(photo.read_bytes()).hexdigest()[:24]
     out = config.DATA / "cutouts" / f"{digest}.png"
     if out.exists():

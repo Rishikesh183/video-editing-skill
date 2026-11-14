@@ -41,3 +41,135 @@ html, body { width: var(--w); height: var(--h); overflow: hidden; background: va
 .w { display: inline-block; margin-right: .22em; }
 svg.wires { position: absolute; inset: 0; width: 100%; height: 100%; }
 svg.wires path { fill: none; stroke: var(--muted); stroke-width: 5; stroke-linecap: round; }
+
+/* Photo-story parts (faceless cricket look). */
+.bleed { position: absolute; inset: 0; overflow: hidden; }
+.bleed img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+.bleed::after { content: ""; position: absolute; inset: 0;
+  background: linear-gradient(180deg, rgba(0,0,0,.72) 0%, rgba(0,0,0,.08) 34%, rgba(0,0,0,.1) 62%, rgba(0,0,0,.82) 100%); }
+.card-photo { position: absolute; overflow: hidden; border-radius: 22px; box-shadow: 0 30px 70px rgba(0,0,0,.55); }
+.card-photo img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.kicker { font-family: "Consolas", monospace; font-size: 26px; letter-spacing: .22em; text-transform: uppercase;
+  color: var(--accent2); display: flex; align-items: center; gap: 16px; white-space: nowrap; }
+.kicker::before { content: ""; width: 44px; height: 4px; background: var(--accent2); }
+.headline { font-family: var(--display), sans-serif; font-weight: 800; text-transform: uppercase; line-height: 1.02;
+  color: var(--ink); text-shadow: 0 4px 24px rgba(0,0,0,.45); }
+.giant { font-family: var(--display), sans-serif; font-weight: 800; line-height: .9; letter-spacing: -.01em;
+  font-variant-numeric: tabular-nums; color: var(--ink); text-shadow: 0 10px 40px rgba(0,0,0,.5); white-space: nowrap; }
+.tile { background: rgba(10,14,18,.78); border: 2px solid var(--line); border-radius: 16px; padding: 18px 26px;
+  display: flex; flex-direction: column; align-items: center; gap: 6px; }
+.tile .v { font-family: var(--display), sans-serif; font-weight: 800; font-size: 76px; line-height: 1; color: var(--ink);
+  font-variant-numeric: tabular-nums; }
+.tile .l { font-family: "Consolas", monospace; font-size: 22px; letter-spacing: .16em; text-transform: uppercase; color: var(--muted); }
+.tile.hot { border-color: var(--accent); } .tile.hot .v { color: var(--accent); }
+.tile.low { border-color: var(--bad); } .tile.low .v { color: var(--bad); }
+.pill { display: inline-flex; align-items: center; padding: 8px 20px; border-radius: 999px; white-space: nowrap;
+  border: 3px solid var(--accent); background: rgba(0,0,0,.6); color: var(--ink); font-family: "Inter"; font-weight: 800; font-size: 30px; }
+.pill.low { border-color: var(--bad); color: var(--bad); }
+.track { position: relative; height: 46px; background: rgba(255,255,255,.07); border-radius: 6px; }
+.bar { position: absolute; left: 0; right: 0; top: 0; bottom: 0; background: var(--accent); border-radius: 6px; transform-origin: left center; }
+.bar.muted { background: var(--muted); }
+.credit { position: absolute; font-family: "Inter"; font-size: 16px; color: rgba(255,255,255,.45); }
+
+/* Grading for full-bleed photos (both faceless looks): every photo is pulled into the video's colours so type
+   and picture match. .tint takes --tint (team colour); .bw is the low moment; .deep darkens hard for stat pages. */
+.bleed .tint { position: absolute; inset: 0; background: var(--tint, var(--accent2)); mix-blend-mode: color; opacity: .62; }
+.bleed .shade { position: absolute; inset: 0; background: linear-gradient(180deg, rgba(0,0,0,.25) 0%, rgba(0,0,0,0) 30%, rgba(0,0,0,.35) 62%, rgba(0,0,0,.88) 100%); }
+.bleed.bw img { filter: grayscale(1) contrast(1.12) brightness(.9); }
+.bleed.deep::after { background: linear-gradient(180deg, rgba(4,6,10,.78) 0%, rgba(4,6,10,.62) 45%, rgba(4,6,10,.9) 100%); }
+.bleed.soft img { filter: blur(6px) brightness(.8); transform: scale(1.06); }
+
+/* Trade card look (the Hardik trade reference): a date pill top-left, a spaced kicker over a gold italic headline
+   with a glow and sparks, a dark info card with an accent stripe, a chapter tracker along the top. */
+.datepill { position: absolute; left: 56px; top: 150px; padding: 9px 20px; border-radius: 999px; white-space: nowrap;
+  background: rgba(8,12,24,.82); border: 1.5px solid rgba(255,255,255,.18); color: #fff;
+  font-family: "Inter"; font-weight: 800; font-size: 22px; letter-spacing: .14em; text-transform: uppercase; }
+.datepill.hot { background: #E5322D; border-color: #E5322D; }
+.spaced { font-family: "Inter"; font-weight: 800; letter-spacing: .32em; text-transform: uppercase; color: #fff;
+  font-size: 34px; text-shadow: 0 3px 16px rgba(0,0,0,.6); white-space: nowrap; }
+.gold { font-family: "Archivo Black", sans-serif; text-transform: uppercase; line-height: .95; white-space: nowrap;
+  display: inline-block; transform: skewX(-9deg); letter-spacing: -.01em;
+  background: linear-gradient(180deg, #FFF6CF 0%, #FFD45A 38%, #FFB21A 62%, #E07B00 100%);
+  -webkit-background-clip: text; background-clip: text; color: transparent;
+  filter: drop-shadow(0 0 22px rgba(255,170,30,.55)) drop-shadow(0 6px 10px rgba(0,0,0,.6)); }
+.gold.white { background: linear-gradient(180deg, #FFFFFF 0%, #E9EEF7 70%, #BFC9DA 100%);
+  -webkit-background-clip: text; background-clip: text; filter: drop-shadow(0 6px 14px rgba(0,0,0,.65)); }
+.gold.red { background: linear-gradient(180deg, #FF8A80 0%, #FF4B3E 55%, #C81E14 100%);
+  -webkit-background-clip: text; background-clip: text; filter: drop-shadow(0 0 18px rgba(255,60,40,.45)) drop-shadow(0 6px 10px rgba(0,0,0,.6)); }
+.sparks { position: absolute; inset: 0; pointer-events: none; }
+.sparks i { position: absolute; width: 7px; height: 7px; border-radius: 50%; background: #FFE08A;
+  box-shadow: 0 0 12px 3px rgba(255,190,60,.8); }
+.infocard { position: absolute; left: 50px; right: 50px; padding: 26px 30px 26px 40px; border-radius: 14px;
+  background: linear-gradient(180deg, rgba(10,14,30,.92), rgba(6,9,20,.95)); border: 1.5px solid rgba(255,255,255,.12);
+  box-shadow: 0 30px 70px rgba(0,0,0,.6); display: flex; align-items: center; gap: 24px; overflow: hidden; }
+.infocard::before { content: ""; position: absolute; left: 0; top: 0; bottom: 0; width: 9px;
+  background: linear-gradient(180deg, var(--accent), #E5322D); }
+.infocard .body { flex: 1; min-width: 0; }
+.infocard .k { font-family: "Inter"; font-weight: 800; font-size: 20px; letter-spacing: .2em; text-transform: uppercase; color: var(--accent); }
+.infocard .t { font-family: "Archivo Black"; font-size: 64px; line-height: 1; text-transform: uppercase; color: #fff;
+  transform: skewX(-9deg); transform-origin: left; margin-top: 8px; white-space: nowrap; }
+.infocard .s { font-family: "Inter"; font-weight: 700; font-size: 22px; letter-spacing: .06em; text-transform: uppercase;
+  color: var(--muted); margin-top: 10px; }
+.infocard .stat { text-align: right; }
+.infocard .stat .v { font-family: "Archivo Black"; font-size: 84px; line-height: 1; transform: skewX(-9deg); color: var(--accent);
+  text-shadow: 0 0 24px var(--glow); white-space: nowrap; }
+.infocard .stat .l { font-family: "Inter"; font-weight: 800; font-size: 18px; letter-spacing: .18em; color: var(--muted); text-transform: uppercase; }
+.tracker { position: absolute; left: 56px; right: 56px; top: 210px; display: flex; justify-content: space-between; }
+.tracker::before { content: ""; position: absolute; left: 10px; right: 10px; top: 10px; height: 3px; background: rgba(255,255,255,.25); }
+.tracker .step { position: relative; display: flex; flex-direction: column; align-items: center; gap: 14px;
+  font-family: "Inter"; font-weight: 800; font-size: 18px; letter-spacing: .16em; text-transform: uppercase; color: rgba(255,255,255,.5); }
+.tracker .step i { width: 22px; height: 22px; border-radius: 50%; background: #0b1020; border: 3px solid rgba(255,255,255,.4); }
+.tracker .step.on { color: var(--accent); }
+.tracker .step.on i { background: var(--accent); border-color: var(--accent); box-shadow: 0 0 14px var(--glow); }
+.results { display: flex; gap: 12px; justify-content: center; }
+.results i { width: 30px; height: 30px; border-radius: 50%; border: 3px solid rgba(255,255,255,.35); }
+.results i.w { background: #2EE6C5; border-color: #2EE6C5; }
+.results i.l { background: #FF4B5C; border-color: #FF4B5C; }
+.qbox { position: absolute; left: 70px; right: 70px; padding: 18px 24px; background: rgba(6,9,20,.85);
+  border: 1.5px solid rgba(255,255,255,.25); text-align: center; }
+.qbox .q { font-family: "Inter"; font-weight: 900; font-style: italic; font-size: 30px; text-transform: uppercase; color: #fff; }
+.qbox .by { font-family: "Inter"; font-weight: 700; font-size: 17px; letter-spacing: .14em; color: var(--muted); margin-top: 8px; text-transform: uppercase; }
+.yes, .no { display: inline-block; padding: 10px 34px; border-radius: 999px; font-family: "Inter"; font-weight: 900; font-size: 30px; color: #fff; }
+.yes { background: #16A34A; }
+.no { background: #DC2626; }
+
+/* Stat story look (the Naman Dhir chase reference): a darkened photo under every page, white condensed caps with
+   one orange accent, a heading at the top, then the figure: a giant number, a dot grid, bars, a ranked list or
+   two players side by side. */
+.heading { position: absolute; left: 40px; right: 40px; top: 120px; text-align: center; }
+.heading .h { font-family: "Anton"; font-size: 84px; line-height: 1; text-transform: uppercase; color: #fff; }
+.heading .sh { font-family: "Barlow"; font-weight: 700; font-size: 32px; letter-spacing: .14em; text-transform: uppercase;
+  color: rgba(255,255,255,.75); margin-top: 10px; }
+.big { font-family: "Anton"; line-height: .9; color: #fff; white-space: nowrap; font-variant-numeric: tabular-nums; text-transform: uppercase;
+  text-shadow: 0 8px 40px rgba(0,0,0,.55); }
+.big.accent { color: var(--accent); text-shadow: 0 0 40px var(--glow); }
+.caps { font-family: "Barlow"; font-weight: 700; letter-spacing: .12em; text-transform: uppercase; color: #fff; white-space: nowrap; }
+.dotgrid { position: absolute; display: grid; gap: 6px; }
+.dotgrid i { width: 100%; aspect-ratio: 1; border-radius: 50%; background: rgba(255,255,255,.92); }
+.dotgrid i.off { background: rgba(255,255,255,.14); }
+.dotgrid i.hit { background: var(--accent); box-shadow: 0 0 10px var(--glow); }
+.vbars { position: absolute; display: flex; align-items: flex-end; gap: 60px; }
+.vbars .col { display: flex; flex-direction: column; align-items: center; gap: 14px; }
+.vbars .col .v { font-family: "Anton"; font-size: 96px; line-height: 1; color: #fff; }
+.vbars .col .b { width: 150px; background: rgba(200,205,215,.55); transform-origin: bottom center; border-radius: 4px 4px 0 0; }
+.vbars .col.hot .v { color: var(--accent); }
+.vbars .col.hot .b { background: linear-gradient(180deg, var(--accent), #C2410C); box-shadow: 0 0 30px var(--glow); }
+.vbars .col .l { font-family: "Barlow"; font-weight: 700; font-size: 26px; letter-spacing: .14em; color: rgba(255,255,255,.8); text-transform: uppercase; }
+.vbars .col.hot .l { color: var(--accent); }
+.rank { position: absolute; left: 50px; right: 50px; display: flex; flex-direction: column; gap: 14px; }
+.rank .row { display: flex; align-items: center; gap: 22px; padding: 14px 22px; border-radius: 12px;
+  background: rgba(14,18,28,.78); border: 2px solid rgba(255,255,255,.1); }
+.rank .row .n { font-family: "Anton"; font-size: 64px; line-height: 1; color: #fff; width: 96px; }
+.rank .row .who { flex: 1; }
+.rank .row .who b { display: block; font-family: "Barlow"; font-size: 34px; letter-spacing: .04em; text-transform: uppercase; color: #fff; }
+.rank .row .who span { font-family: "Barlow"; font-weight: 700; font-size: 22px; letter-spacing: .12em; text-transform: uppercase; color: rgba(255,255,255,.55); }
+.rank .row .tag { padding: 6px 16px; border-radius: 999px; background: #fff; color: #111; font-family: "Inter"; font-weight: 900; font-size: 20px; letter-spacing: .08em; }
+.rank .row.top { border-color: var(--accent); background: rgba(40,22,10,.85); box-shadow: 0 0 0 2px var(--glow), 0 18px 50px rgba(0,0,0,.5); }
+.rank .row.top .n { color: var(--accent); }
+.rank .row.top .tag { background: var(--accent); color: #fff; }
+.rank .row.dim { opacity: .4; }
+.halves { position: absolute; inset: 0; display: flex; }
+.halves .half { position: relative; flex: 1; overflow: hidden; }
+.halves .half img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+.halves .half::after { content: ""; position: absolute; inset: 0; background: linear-gradient(180deg, rgba(0,0,0,.1) 30%, rgba(0,0,0,.85) 100%); }
+.halves .half .lab { position: absolute; left: 0; right: 0; bottom: 34%; z-index: 2; text-align: center; }

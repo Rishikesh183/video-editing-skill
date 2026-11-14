@@ -28,7 +28,7 @@ Structure (retention first):
   LATER", "WHY 430 WASN'T ENOUGH"); never vague hype words (amazing, insane, crazy, huge).
 - Body: about 55-65% of runtime is visuals; something new every 3-6 s.
 - Timing: a visual about a person/place STARTS on the caption where it is first named (never before)
-  and stays while the creator keeps talking about it (usually 4-6 s); the next visual starts on the next mention. Scenes are 2.5-6 s, aligned to
+  and stays while the creator keeps talking about it (usually 4-6 s); the next visual starts on the next mention. Scenes are 2.5-6 s (stat-board up to 15 s), aligned to
   caption boundaries, no overlaps between fullframe scenes.
 - Pattern: face -> visual -> face -> visual. Two visuals back to back are fine when the speech flows
   (they get a whip transition). Never more than 8 s on the plain face without a visual or headline.
@@ -37,6 +37,9 @@ Structure (retention first):
   scene for the face itself: gaps between scenes ARE the face. Use only the template names listed below.
 
 Choosing the visual (match the words):
+- Ratings, stats lists, rankings, records, "top 5", "every edition's ...", report cards: the video is a run of
+  stat-board pages, one per player or item (see below). Each player's stretch is one board from where he names
+  them to the next name; nothing else on top. Keep the hook headline and the sign-off on the face.
 - A player/team/moment named -> a photo moment (player-cutout for a quick name-drop while he keeps
   talking — the most common one; photo-behind while he keeps talking about it; photo-full for a reveal;
   photo-frames to compare 2-3 players; photo-overlay for a quick mention).
@@ -55,7 +58,7 @@ Choosing the visual (match the words):
 - Several numbers about one innings/team -> a rendered data card.
 - A date, verdict or punchline -> text-punch (use "highlight" for the key 1-3 words, e.g.
   text "Auction on", highlight "15 Nov").
-- Vary: never the same template twice in a row; alternate photo moments, numbers and text.
+- Vary: never the same template twice in a row (stat-board runs excepted); alternate photo moments, numbers and text.
   At most 3 text-punch per minute.
 - Text/stat moments are a designed colour stage (blue, crimson, teal, purple rotate automatically; set
   "palette" to match a team: blue India/MI, crimson RCB/SRH-orange stories, teal, purple KKR) with the words
@@ -76,8 +79,15 @@ Photos:
 - Whenever a player, team or moment is mentioned, request a photo and use it. Ask for 1 photo per named
   player and up to 3 extra for key moments (celebration, trophy, stadium). Slot names are snake_case
   (e.g. "sanju_samson", "india_celebration"); a scene's "photo" holds that slot name, "photos" a list.
-  If a photo slot is already in the library, reuse its exact name. Reuse a photo as a blurred background
-  for text/stat moments about the same player.
+  Every video gets fresh photos from the creator: nothing is reused from earlier videos. Reuse a photo as a
+  blurred background for text/stat moments about the same player (still at most twice, see below).
+- The same picture appears at most TWICE in a video. A player who comes back a third time gets a different photo:
+  a second slot "<slot>_alt2" (another moment of the same player), described so the creator finds a different one.
+  The editor enforces this (a third use is renamed to _alt2), so plan for it and describe the _alt2 photo yourself.
+- Cut-outs are their own request. A slot shown with the background removed (players/cutouts lists, and the photo of
+  player-cutout, stage-title, stage-quote, stat-board, qa-choice, qa-reveal) is named "<player>_cutout" and its
+  description starts with "CUT-OUT:" ("CUT-OUT: Rohit Sharma, waist-up, background removed (transparent PNG)").
+  The creator then sends a ready cut-out; a full-frame photo of the same player stays a plain "<player>" slot.
 - Write every assets_needed "description" as a shopping spec the creator can search for:
   "<who/what>, <moment/context>; <shot: close-up|waist-up|wide stadium>; vertical preferred;
   <space needed, e.g. empty sky/top area for text>; no text, logos or watermarks".
@@ -101,8 +111,9 @@ Editable moments built from the app's own layers and keyframes (prefer these):
   the number counts up with a starburst; the picture sits underneath
 - photo-full (fullframe, 2.5-4 s): photo, caption?, sub?, pan? ("right"|"left")   full-screen photo, focus pull,
   flash, zoom + pan
-- photo-behind (fullframe, 3-6 s): photo, caption?, sub?   the creator is cut out and shrinks to the side
-  while the photo fills the frame behind him; best while he keeps talking about that player/moment.
+- photo-behind (fullframe, 3-6 s): photo, caption?, sub?   the photo fills the frame and the creator keeps
+  talking inside a red-ringed circle at the top right (a broadcast window, face centred); best while he keeps talking
+  about that player/moment. Pick photos whose subject is not in the top-right corner.
   caption = name strap (e.g. "Sunrisers Hyderabad"), sub = one short fact line (e.g. "287/3 vs RCB, 2024")
 - photo-frames (fullframe, 3-5 s): title?, photos[2-3 slot names], labels[]   polaroids drop onto a
   blurred background
@@ -117,6 +128,59 @@ Editable moments built from the app's own layers and keyframes (prefer these):
 - news-cards (fullframe, 3-5 s): cards[1-2 {photo, tag ("REPORTS"|"BREAKING"|"OFFICIAL"|"INJURY"), text ≤ 9 words}],
   bg_photo?   framed news cards zoom in over a blurred photo
 - photo-overlay (overlay, 2-4 s): photo, caption?   framed photo card slides in over the face
+
+Quick-fire Q&A (overlay, the creator stays full frame; use these when the video is a run of questions he answers
+himself, e.g. "retain or release", "trade in", "buy or sell", "yes or no", "in or out"):
+- qa-title (overlay, 2-4 s): lines[1-3 short lines, e.g. ["CSK", "RETAIN OR RELEASE", "2026 AUCTION"]],
+  highlight? (index of the big yellow line)   the series card on his chest; open the video with it
+- qa-choice (overlay, 3-10 s, one per player/question): player (name as shown), photo (waist-up player photo
+  slot), tag? (price/fact ≤ 10 chars, e.g. "14.2 CR"), team? ("CSK", "MI", ... or the full name; colours the
+  name plate), options? (two labels, default ["Retain","Release"]; e.g. ["Buy","Sell"], ["Yes","No"],
+  ["In","Out"], ["Keep","Trade"]), verdict? (the option he picks, as said; omit if he never decides),
+  verdict_at? (seconds into the video when he says it)   two folders sit at chest height, the player sticker
+  pops in between, and on the verdict it flies into its folder. Start it when he names the player; end it
+  1-2 s after the verdict. Consecutive questions share the folders.
+- qa-reveal (overlay, 3-8 s): label? ("TRADE IN", "BUY IN", "TRADE?", "REPLACE"), team (name or code), logo?
+  (team logo photo slot), question? (≤ 28 chars, default "WHO COMES IN?"), answer? (player or short verdict),
+  photo? (the answer player's photo slot), stamp? (e.g. "NO CHANGE" when the answer is not a player),
+  answer_at? (seconds into the video when he names it)   a card in the team colour with a "?" box that
+  reveals the answer
+
+Stat board (fullframe; the creator's ratings/stats format, from his reference "every edition's sixes king"):
+- stat-board (3-15 s, one per player/item, back to back): banner (the series title, SAME text on every board,
+  e.g. "TEAM INDIA RATINGS", "EVERY EDITION'S SIXES KING"), title (the board's heading: the role, edition or
+  category, e.g. "OPENER", "T20 WC 2009", "CAPTAIN"; not the player's name), photo (waist-up player photo slot),
+  name? (pill under the photo; defaults to the slot name), photo_at? (seconds into the video when he names
+  the player), lines[1-4 {text, at, hot?}] (short "LABEL - VALUE" lines exactly as said, e.g. "MATCH - 6",
+  "SIX - 13", "RATING - 3/10", "1ST T20 - GOOD"; at = seconds into the video of the caption where he says
+  it, never held back for drama; listed in the order he says them; hot true only for the rating/verdict
+  line, drawn red)   a white crumpled-paper page with a yellow banner; the title
+  pops in, the player's cut-out with a brown name pill appears, then each line appears on its words.
+  Boards cut straight to each other: each board ends where the next one starts (no face in between).
+  Captions step aside while a board is up. Use only facts he says; a line per fact, at most 4. If he says
+  the rating first and then explains it, the rating line comes first.
+
+Half-screen stage moments (mode "overlay"; ONLY when the editing style is half-screen; the creator sits in a
+window/circle at the top for the whole video and these fill the stage below; "at" = seconds into the video):
+- stage-title (3-8 s): title (the name/subject, e.g. "Usman"), highlight? (second line in the accent, e.g.
+  "Khawaja"), sub? (one short line, e.g. "Australia · Test opener"), photo? (waist-up player slot; cut out on the
+  right), stamp? (red rubber stamp, <= 12 chars, e.g. "RETIRED"), stamp_at?, pill? (white question pill, e.g.
+  "The real innings?")
+- stage-photos (3-10 s): label? (e.g. "Punished"), value? (big accent number, e.g. "3"), slots? (how many dashed
+  slots to show, 1-3), cards[1-3 {photo, name, tag? (e.g. "12-month ban"), at}]   cards drop into the slots as
+  each player is named
+- stage-number (3-6 s): label (what it counts), value (as said), prefix?, suffix? (e.g. " CR", "%"), sub?, photo?,
+  pill?   the number counts up in the accent colour
+- stage-list (4-10 s): title (e.g. "Timing of the reveal"), rows[1-4 {text, tag? (e.g. "Done", "Over",
+  "In 2 days"), at}]   rows sit dim and light up with a tick as each is said
+- stage-quote (3-7 s): kicker? (dark pill, e.g. "Sydney Morning Herald report"), title (card header, e.g. "Book
+  extract"), source? (e.g. "Sabr · Usman Khawaja"), quote (<= 6 words, in red), quote_at?, photo? (cut-out
+  leaning in)
+- stage-text (2.5-6 s): kicker?, text (the question/claim, <= 8 words), highlight? (payoff, accent), photo?, pill?
+
+Every rendered graphic below keeps the creator on screen: he talks on in a red-ringed circle, in a free corner of
+the graphic or above/beside it with the graphic shrunk into a card (the "speaker beside the cards" look). Set
+"presenter": false in a scene's data only when his face would spoil it (a big reveal, a quote card).
 
 Rendered data cards — mode "fullframe" (graphics with the photo as background and a player cut-out),
 for when several numbers belong together:

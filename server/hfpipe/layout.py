@@ -48,6 +48,27 @@ def track(video: Path, duration_s: float, cache: Path) -> list[tuple[float, Box]
     return faces
 
 
+def face_on_still(photo: Path) -> Box | None:
+    """The biggest face on a photo, as fractions of the photo (None when there is none, or on any error)."""
+    try:
+        cv2, detector = _detector()
+        img = cv2.imread(str(photo), cv2.IMREAD_GRAYSCALE)
+        if img is None:
+            return None
+        h, w = img.shape
+        k = 640 / max(w, h)
+        if k < 1:
+            img = cv2.resize(img, (round(w * k), round(h * k)))
+            h, w = img.shape
+        found = detector.detectMultiScale(img, scaleFactor=1.1, minNeighbors=5, minSize=(w // 14, w // 14))
+        if not len(found):
+            return None
+        x, y, fw, fh = max(found, key=lambda f: f[2] * f[3])
+        return (float(x / w), float(y / h), float((x + fw) / w), float((y + fh) / h))
+    except Exception:  # noqa: BLE001 - placement is a nicety
+        return None
+
+
 def face_in(faces: list[tuple[float, Box]], start_s: float, end_s: float) -> Box | None:
     """Union of the face boxes seen during a span (falls back to the nearest sample)."""
     hits = [b for t, b in faces if start_s - 0.5 <= t <= end_s + 0.5]
