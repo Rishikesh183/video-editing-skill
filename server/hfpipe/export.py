@@ -658,6 +658,9 @@ def build(job: Job, ratio: Ratio) -> tuple[dict[str, Any], list[dict[str, Any]],
         if scene.template in native.TEXT_MOMENTS:
             quiet.append((start, end))
 
+    if half:
+        halfscreen.fill_stage(overlay_moments, total, [(us(f.start), min(us(f.end), total)) for f in fullframes])
+
     tight_prev = True  # the hook starts on the wide shot
 
     still_board = job.style == "qa-verdict"  # the Q&A board sits on his chest: the shot must not jump

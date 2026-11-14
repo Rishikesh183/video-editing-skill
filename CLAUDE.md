@@ -22,7 +22,7 @@ exports a CutAgent project bundle the phone imports. README.md is the full manua
 - Start: `start-server.cmd` (localhost:8787; `tailscale serve --bg 8787` gives the phone HTTPS). Only ONE server: kill
   every `python ... -m hfpipe` before starting another. A restart marks busy jobs "Stopped ..." (`recover_interrupted`).
   Code changes need a server restart (the creator runs it in its own window; tell them to restart it).
-- Tests: `cd server; uv run pytest -q` (all must pass; 163 on 2026-11-14). After changing app model classes (fonts,
+- Tests: `cd server; uv run pytest -q` (all must pass; 165 on 2026-11-15). After changing app model classes (fonts,
   presets, fields), rebuild the validator: `cd validator; .\gradlew.bat installDist -q`, or exports fail validation.
 - Check a job without Claude: `uv run python -I -c "...store.load('<id>'); export.build(job, '9:16')"` (warnings list)
   or `export.export_bundle(job, ratio)` (runs the app validator). A failed job is re-run from the phone with
@@ -72,12 +72,14 @@ exports a CutAgent project bundle the phone imports. README.md is the full manua
 That edit was planned by the agent (Claude via `claude -p`) and exported by this pipeline; nobody hand-edited it.
 - The creator stays in a 16:9 window (landscape take) or ringed circle (vertical take) on top the WHOLE video; below
   is one themed stage (`Plan.theme`: pitch/navy/crimson/night/royal) with stage moments back to back
-  (`hold_until_next` closes gaps <= 4 s): stage-title (name + cut-out + verdict stamp + pill), stage-photos (cards into
+  (`hold_until_next` holds every gap; `fill_stage` then covers skipped moments, 0 s and the end, never over a
+  rendered explainer: the stage is never bare): stage-title (name + cut-out + verdict stamp + pill), stage-photos (cards into
   slots on "at" times), stage-number, stage-list, stage-quote, stage-text. Prompt: `planner/styles/half-screen.md`.
 - Footage stays the main track with clip geometry under a hole in the full-canvas stage PNG (one video stream).
 - `halfscreen.adapt` redraws moments made for other styles instead of dropping them: qa-choice/qa-reveal ->
   stage-title (verdict stamp at verdict_at), qa-title -> stage-title, headline -> stage-text. Other full-frame
   moments are skipped with a warning; rendered explainers are shrunk into the stage.
+- A photo card whose photo never arrived becomes a name tile (initials in the accent colour, `halfscreen.name_tile`).
 - Verdict stamps are tilted title plates (green RETAIN/KEEP/YES, red otherwise), not pictures.
 - Planner timing fields ("at", "stamp_at") may come as a number, a list of numbers or a list of {"at"}:
   `board._times` accepts all three.
@@ -91,7 +93,7 @@ That edit was planned by the agent (Claude via `claude -p`) and exported by this
 
 ## Phone (Galaxy A15) facts
 - Preview must stay one video stream (Media3 multi-input freezes on joins). See `../cut-agent/CLAUDE.md`.
-- App 0.31.0 (versionCode 37), 2026-11-14. Build: in `../cut-agent`, Git Bash,
+- App 0.32.0 (versionCode 38), 2026-11-14. Build: in `../cut-agent`, Git Bash,
   `export JAVA_HOME="/c/Program Files/Android/Android Studio/jbr"; ./gradlew.bat --no-daemon
   -Dorg.gradle.jvmargs=-Xmx1536m testDebugUnitTest assembleRelease -q` (run in background; the laptop is short of
   RAM and the system has killed builds). Bump versionCode/versionName in `app/build.gradle.kts`.

@@ -160,3 +160,32 @@ def test_qa_moments_become_stage_titles():
     assert halfscreen.adapt(title).data == {"title": "RCB", "highlight": "RETAIN OR RELEASE", "sub": "AUCTION CALLS"}
     other = Scene(id="o", start=0, end=3, mode="overlay", template="stage-number", data={"value": "10"})
     assert halfscreen.adapt(other) is other
+
+
+def test_stage_is_never_left_empty():
+    from hfpipe import halfscreen
+    from hfpipe.native import Moment
+
+    def m(a, b):
+        x = Moment()
+        x.titles = [{"id": f"t{a}", "startUs": a, "endUs": b}, {"id": f"late{a}", "startUs": a + 500, "endUs": b}]
+        return x
+
+    s = 1_000_000
+    first, second, third = m(2 * s, 5 * s), m(11 * s, 14 * s), m(20 * s, 22 * s)
+    halfscreen.fill_stage([second, first, third], 30 * s, taken=[(16 * s, 19 * s)])
+    assert first.titles[0]["startUs"] == 0 and first.titles[1]["startUs"] == 2 * s + 500  # timed parts keep their beat
+    assert first.titles[0]["endUs"] == 11 * s  # a 6 s gap is held, not left bare
+    assert second.titles[0]["endUs"] == 16 * s  # stops where a rendered explainer takes the stage
+    assert third.titles[0]["endUs"] == 30 * s  # the last one runs to the end
+
+
+def test_card_without_photo_is_a_name_tile(tmp_path):
+    from PIL import Image
+
+    from hfpipe import halfscreen
+
+    png = halfscreen.card_png(None, "Mohit", "Sharma", "Hero", halfscreen.theme("navy"), 200, tmp_path)
+    with Image.open(png) as im:
+        assert im.width >= 200 and im.height > 250
+        assert im.getpixel((im.width // 2, im.height // 3))[3] == 255  # a drawn tile, not a hole

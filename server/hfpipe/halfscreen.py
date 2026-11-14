@@ -276,19 +276,48 @@ def _subject(path: Path):
         return None
 
 
-def card_png(photo: Path, first: str, last: str, tag: str, th: dict[str, str], width_px: int, dest_dir: Path,
-             ratio: float = 0.78, unit: float = 1.0) -> Path:
-    """A photo card: the photo (rounded, thin white border) with the name under it (first name small, surname in
-    Anton) and an optional dark tag pill."""
+def name_tile(first: str, last: str, th: dict[str, str], w: int, h: int, unit: float):
+    """What a card shows when its photo never arrived: the player's initials in Anton on a theme-coloured panel with
+    an accent ring, so the slot still reads as a designed card, never a hole."""
     from PIL import Image, ImageDraw
 
-    dest = dest_dir / f"card-{_key(str(photo), photo.stat().st_mtime, first, last, tag, th['accent'], width_px, ratio)}.png"
+    top, bottom = _rgb(th["bottom"]), _rgb(th["top"])
+    tile = Image.new("RGB", (w, h))
+    d = ImageDraw.Draw(tile)
+    for yy in range(h):
+        k = yy / max(1, h - 1)
+        d.line([(0, yy), (w, yy)], fill=tuple(round(a + (b - a) * k) for a, b in zip(top, bottom)))
+    initials = "".join(p[0] for p in (first + " " + last).split() if p[:1].isalnum())[:2].upper() or "?"
+    r = round(min(w, h) * 0.34)
+    cx, cy = w / 2, h * 0.46
+    d.ellipse((cx - r, cy - r, cx + r, cy + r), outline=th["accent"], width=max(3, round(4 * unit)))
+    f = _font(DISPLAY, round(r * 0.95))
+    d.text((cx, cy), initials, font=f, fill=th["accent"], anchor="mm")
+    return tile
+
+
+def _rgb(colour: str) -> tuple[int, int, int]:
+    c = colour.lstrip("#")
+    return int(c[0:2], 16), int(c[2:4], 16), int(c[4:6], 16)
+
+
+def card_png(photo: Path | None, first: str, last: str, tag: str, th: dict[str, str], width_px: int, dest_dir: Path,
+             ratio: float = 0.78, unit: float = 1.0) -> Path:
+    """A photo card: the photo (rounded, thin white border) with the name under it (first name small, surname in
+    Anton) and an optional dark tag pill. Without a photo, a name tile takes its place."""
+    from PIL import Image, ImageDraw
+
+    stamp = (str(photo), photo.stat().st_mtime) if photo else ("no-photo", th["glow"], th["top"])
+    dest = dest_dir / f"card-{_key(*stamp, first, last, tag, th['accent'], width_px, ratio)}.png"
     if dest.exists():
         return dest
     border = max(3, round(4 * unit))
     pw, ph = width_px, round(width_px / ratio)
-    with Image.open(photo) as src:
-        pic = _cover(src.convert("RGB"), pw - 2 * border, ph - 2 * border, _subject(photo))
+    if photo is None:
+        pic = name_tile(first, last, th, pw - 2 * border, ph - 2 * border, unit)
+    else:
+        with Image.open(photo) as src:
+            pic = _cover(src.convert("RGB"), pw - 2 * border, ph - 2 * border, _subject(photo))
     f_small, f_big, f_tag = _font(LABEL, round(17 * unit)), _font(DISPLAY, round(30 * unit)), _font(LABEL, round(17 * unit))
     gap = round(10 * unit)
     name_h = (round(19 * unit) if first else 0) + (round(36 * unit) if last else 0)
@@ -666,8 +695,7 @@ def stage_photos(sid: str, data: dict[str, Any], start: int, end: int, kit: Kit)
     images, titles, cues = [], [], []
     x0, y0, x1, y1 = kit.lay.stage
     cards = [c for c in (data.get("cards") or []) if isinstance(c, dict) and c.get("photo")][:3]
-    found = [(c, kit.photo_file(str(c["photo"]))) for c in cards]
-    found = [(c, p) for c, p in found if p is not None]
+    found = [(c, kit.photo_file(str(c["photo"]))) for c in cards]  # a missing photo becomes a name tile
     label, value = _clean(data.get("label"), 26), _clean(data.get("value"), 8)
     y = y0 + 0.035
     if label:
@@ -999,16 +1027,41 @@ def composite(gfx: Path, source: Path, start_s: float, seconds: float, face: tup
     return dest
 
 
-def hold_until_next(scenes: list, gap: float = 4.0) -> list:
-    """Stage moments run on until the next one starts (when it is close), so the stage is never left empty."""
+def hold_until_next(scenes: list, gap: float = float("inf")) -> list:
+    """Stage moments run on until the next one starts, however far away it is, so the stage is never left empty
+    (a 6 s gap showed a bare backdrop on 2026-11-15). Overlaps end where the next moment begins."""
     ordered = sorted(scenes, key=lambda s: s.start)
     out = []
     for i, scene in enumerate(ordered):
         nxt = ordered[i + 1] if i + 1 < len(ordered) else None
         if scene.template in TEMPLATES and nxt is not None and nxt.start - scene.end <= gap:
-            scene = scene.model_copy(update={"end": nxt.start})  # close a short gap, or end where an overlap begins
+            scene = scene.model_copy(update={"end": nxt.start})
         out.append(scene)
     return out
+
+
+def fill_stage(moments: list, total: int, taken: list[tuple[int, int]] = ()) -> None:
+    """Last guard after building: whatever was skipped or planned short, the previous moment holds over the gap, the
+    first one is up from 0 and the last one runs to the end. Moves only the edges that sat on a moment's own ends.
+    `taken` = spans where a rendered explainer already fills the stage (never covered)."""
+    spans = []
+    for m in moments:
+        items = [x for x in m.images + m.titles]
+        if items:
+            spans.append((min(x["startUs"] for x in items), max(x["endUs"] for x in items), items))
+    spans.sort(key=lambda s: s[0])
+    for i, (start, end, items) in enumerate(spans):
+        until = spans[i + 1][0] if i + 1 < len(spans) else total
+        until = min([until] + [a for a, b in taken if a >= end])
+        if end < until:
+            for x in items:
+                if x["endUs"] == end:
+                    x["endUs"] = until
+        if i == 0 and start > 0:
+            since = max([0] + [b for a, b in taken if b <= start])
+            for x in items:
+                if x["startUs"] == start:
+                    x["startUs"] = since
 
 
 def adapt(scene):
