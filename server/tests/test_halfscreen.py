@@ -189,3 +189,19 @@ def test_card_without_photo_is_a_name_tile(tmp_path):
     with Image.open(png) as im:
         assert im.width >= 200 and im.height > 250
         assert im.getpixel((im.width // 2, im.height // 3))[3] == 255  # a drawn tile, not a hole
+
+
+def test_text_only_moment_sits_in_the_middle_of_the_stage(tmp_path):
+    from hfpipe import halfscreen
+
+    lay = halfscreen.layout((1080, 1920), 16 / 9)
+    kit = halfscreen.Kit(lay, halfscreen.theme("navy"), tmp_path, lambda name, path: name, lambda slot: None,
+                         lambda slot: None)
+    images, titles, _ = halfscreen.build("stage-text", "x", {"kicker": "Fact", "text": "Juniors play", "highlight": "Close games",
+                                                             "photo": "never_sent"}, 0, 4_000_000, kit)
+    assert not images
+    x0, y0, x1, y1 = lay.stage
+    ys = [t["y"] for t in titles]
+    middle = (min(ys) + max(ys)) / 2
+    assert abs(middle - (y0 + y1) / 2) < 0.06  # centred, not stuck at the top with an empty half below
+    assert max(t["size"] for t in titles) > 52  # bigger type than the 52 used beside a photo

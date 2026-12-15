@@ -20,7 +20,7 @@ from typing import Any
 
 from PIL import Image, ImageDraw
 
-from . import config, media, sfx, store, tighten, usage
+from . import config, media, sfx, store, tighten, usage, voice_sound
 from .export import MAX_LAYERS, MAX_TITLES, MIN_CLIP_US, _caption_titles, _fit_captions, _fit_still_durations, _max_active, _pack_titles, source_record, us
 from .models import CANVAS, ORIENT, AssetSlot, Cue, Job, Plan, Ratio, RenderResult, Scene
 from .plan import fallback_slot, frame, limit_reuse, photo_requests, slug
@@ -39,7 +39,6 @@ PULSE_VOLUME = 0.16
 SFX_VOLUME = 0.9
 TRANSITION_US = 300_000
 MISSED_SPEECH = 3.0  # seconds of sound with no captions before the creator is warned
-MIN_CUE_GAP = 1.0  # seconds between sound effects
 MAX_ZOOM = 2.6
 
 # Same look in every video, recoloured to fit the script.
@@ -84,7 +83,7 @@ THEMES: dict[str, dict[str, str]] = {
 # story told over photos (player photos, cut-outs, scorecards) with big numbers and stat cards.
 LOOKS = {"photo-story", "trade-story", "stat-story"}
 DEFAULT_THEME = "hazard"
-SOUNDS = {"click": 0.5, "soft_click": 0.4, "tap": 0.45, "tick": 0.45, "pop": 0.4, "key": 0.35, "typing": 0.2, "ding": 0.32, "impact": 0.45}
+SOUNDS = voice_sound.LEVELS
 
 
 def _obj(properties: dict[str, Any]) -> dict[str, Any]:
@@ -92,7 +91,12 @@ def _obj(properties: dict[str, Any]) -> dict[str, Any]:
 
 
 _NUM, _STR = {"type": "number"}, {"type": "string"}
-_SOUND_LIST = {"type": "array", "items": _obj({"at": _NUM, "sound": {"type": "string", "enum": list(SOUNDS)}})}
+
+
+def _sound_list(names):
+    return {"type": "array", "items": _obj({"at": _NUM, "sound": {"type": "string", "enum": list(names)}, "anchor": _STR})}
+
+
 PLAN_SCHEMA = _obj({
     "story": _STR,
     "theme": {"type": "string", "enum": list(THEMES)},
@@ -102,13 +106,13 @@ PLAN_SCHEMA = _obj({
     "assets": {"type": "array", "items": _obj({"slot": _STR, "description": _STR})},
     "corrections": {"type": "array", "items": _obj({"wrong": _STR, "right": _STR})},
 })
-STORY_SCHEMA = _obj({"css": _STR, "html": _STR, "js": _STR, "sounds": _SOUND_LIST})
+STORY_SCHEMA = _obj({"css": _STR, "html": _STR, "js": _STR, "sounds": _sound_list(SOUNDS)})
 SCREEN_SCHEMA = _obj({
     "crop": {"type": "array", "items": _NUM},
     "moves": {"type": "array", "items": _obj({"at": _NUM, "x": _NUM, "y": _NUM, "zoom": _NUM})},
     "ring": _obj({"show": {"type": "boolean"}, "at": _NUM, "end": _NUM, "x": _NUM, "y": _NUM}),
     "callouts": {"type": "array", "items": _obj({"at": _NUM, "end": _NUM, "text": _STR, "y": _NUM})},
-    "sounds": _SOUND_LIST, "note": _STR,
+    "sounds": _sound_list(voice_sound.SCREEN.values()), "note": _STR,
 })
 REVIEW_SCHEMA = _obj({
     "summary": _STR,
@@ -180,7 +184,7 @@ def ask_claude(job_id: str, step: str, system: str, prompt: str, schema: dict[st
                "--system-prompt-file", str(system_file), "--json-schema", json.dumps(schema), "--output-format", "json",
                "--strict-mcp-config", "--disable-slash-commands", "--no-session-persistence", "--setting-sources", ""]
         started = time.monotonic()
-        proc = subprocess.run(cmd, input=prompt, capture_output=True, text=True, encoding="utf-8", cwd=str(cwd or tmp), timeout=900)
+        proc = config.run_claude_cli(cmd, input=prompt, capture_output=True, text=True, encoding="utf-8", cwd=str(cwd or tmp), timeout=900)
     if proc.returncode != 0:
         raise PlannerError(f"claude exited {proc.returncode}: {(proc.stderr or proc.stdout)[-600:]}")
     try:
@@ -415,7 +419,7 @@ def fallback_doc(scene: Scene) -> dict[str, Any]:
     """A plain title card, so one bad scene can never sink the whole video."""
     title = html.escape(str(scene.data.get("title") or ""))
     return {"css": ".t { left: 8%; right: 8%; top: 38%; text-align: center; font-size: 110px; }", "html": f'<div class="grain"></div><div class="abs t head" id="t">{title}</div>',
-            "js": 'KIT.slide(tl, "#t", 0.2);', "sounds": [{"at": 0.2, "sound": "click"}], "fallback": True}
+            "js": 'KIT.slide(tl, "#t", 0.2);', "sounds": [], "fallback": True}
 
 
 def author(job: Job, scene: Scene, feedback: str = "", error: str = "") -> dict[str, Any]:
@@ -643,10 +647,11 @@ def build(job: Job, ratio: Ratio) -> tuple[dict[str, Any], list[dict[str, Any]],
     for scene in scenes:
         start, length = us(scene.start), us(scene.end) - us(scene.start)
         doc = json.loads(_scene_file(job, scene).read_text(encoding="utf-8"))
-        cues += [(scene.start + float(c["at"]), c["sound"], SOUNDS[c["sound"]]) for c in doc.get("sounds", []) if c.get("sound") in SOUNDS]
+        screen = kind_of(job, scene) == "screen"
+        cues.extend(voice_sound.scene_cues(scene, doc, job.captions, screen))
         if doc.get("note"):
             warnings.append(f"{scene.id}: {doc['note']}")
-        if kind_of(job, scene) == "story":
+        if not screen:
             sid = add(f"gfx-{scene.id}", jdir / "renders" / f"{scene.id}-{ORIENT[ratio]}.mp4")
             clips.append({"id": f"v-{scene.id}", "sourceId": sid, "inUs": 0, "outUs": length, "muted": True})
             continue
@@ -674,14 +679,11 @@ def build(job: Job, ratio: Ratio) -> tuple[dict[str, Any], list[dict[str, Any]],
                                "decoration": {"background": theme["accent"], "backgroundOpacity": 1.0, "padding": 12.0, "cornerRadius": 6.0,
                                               "strokeColor": "#000000", "strokeWidth": 0.0},
                                "entrance": {"preset": "pop", "durationUs": 250_000}, "exit": {"preset": "fade", "durationUs": 200_000}})
-    boundary = 0
     for i, (left, right) in enumerate(zip(clips, clips[1:])):
-        boundary += left["outUs"] - left["inUs"]
         if kind_of(job, scenes[i + 1]) == "screen":
             left["transition"] = {"rightId": right["id"], "preset": "zoom_punch", "durationUs": TRANSITION_US}
         elif kind_of(job, scenes[i]) == "screen":
             left["transition"] = {"rightId": right["id"], "preset": "whip_left", "durationUs": TRANSITION_US}  # one direction, never ping-pong
-        cues.append((boundary / 1e6, "soft_click", 0.3))
     project_len = sum(c["outUs"] - c["inUs"] for c in clips)
     captions = _caption_titles(job, project_len, [], MAX_TITLES - len(titles))
     for cue in captions:
@@ -694,11 +696,13 @@ def build(job: Job, ratio: Ratio) -> tuple[dict[str, Any], list[dict[str, Any]],
         warnings.append(f"{len(job.captions) - len(captions)} captions left out to stay within the app's text limit")
     voice = add("voice", jdir / job.video.file)
     voice_len = next(s["durationUs"] for s in sources if s["id"] == voice)
-    bed = add("sfx-bed", sfx.bed(sfx.calm(cues, MIN_CUE_GAP), project_len / 1e6 + 0.25, jdir / "voice" / "sfx-bed.wav"))
+    cues = voice_sound.select(cues)
+    relative_gain = voice_sound.narration_gain(jdir / job.video.file)
+    bed = add("sfx-bed", sfx.bed(cues, project_len / 1e6 + 0.25, jdir / "voice" / "sfx-bed.wav"))
     pulse = add("music", sfx.pulse(project_len / 1e6 + 0.25, jdir / "voice" / "pulse.wav"))
     music = [{"id": "voice", "sourceId": voice, "inUs": 0, "startUs": 0, "endUs": min(project_len, voice_len), "volume": 1.0},
-             {"id": "sfx", "sourceId": bed, "inUs": 0, "startUs": 0, "endUs": project_len, "volume": SFX_VOLUME},
-             {"id": "music", "sourceId": pulse, "inUs": 0, "startUs": 0, "endUs": project_len, "volume": PULSE_VOLUME}]
+             {"id": "sfx", "sourceId": bed, "inUs": 0, "startUs": 0, "endUs": project_len, "volume": SFX_VOLUME*relative_gain},
+             {"id": "music", "sourceId": pulse, "inUs": 0, "startUs": 0, "endUs": project_len, "volume": PULSE_VOLUME*relative_gain}]
     _fit_still_durations(clips, sources)
     project = {"format": "cutagent-native", "version": 15, "clips": clips, "titles": _pack_titles(titles + captions), "music": music, "images": images,
                "output": {"width": w, "height": h, "fps": RENDER_FPS, "cover": True, "ratio": ratio, "background": "#000000"}, "muted": False}

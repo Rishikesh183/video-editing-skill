@@ -2,8 +2,7 @@
 at the uploaded photos, against the editing rules and the creator's lessons, and lists concrete defects with
 fixes. A defect list can then drive one revise pass (fix only what is listed) instead of another full round.
 
-Frames come from the PC preview of the export (approximate: the creator's cut-out is a still, captions and
-entrance animations are not drawn), which the prompt states so those are not reported as defects.
+Frames come from the approximate PC preview. The prompt calls out differences in cut-outs and animation.
 """
 
 import json
@@ -41,8 +40,13 @@ edit-*.png are frames from the edit (each tile is labelled with scene id, time a
 shows every uploaded photo with its slot name and what it was requested as.
 
 The frames come from an APPROXIMATE PC preview: the creator's cut-out is a plain rectangle, entrance animations
-are not drawn, and titles appear at their final position. Captions ARE drawn (they sit near the bottom), but the
-spoken-word highlight is not. Do not report the approximations as defects.
+and word highlighting are approximate. Do not report the approximations as defects.
+
+Check the edit as a sequence. On the opening frame, can a viewer see the conflict or decision beyond
+the subject name? Flag a bare nameplate or empty hype. Check for an early verdict or statistic, repeated
+layouts that add no information, unexplained initials, generic filler art, or a missing-photo composition
+that leaves the stage empty. Check translated captions for uncorrected transliteration, changed scores or
+invented facts. Tie every finding to a specific scene. Never request invented details or unavailable photos.
 
 Check every frame for these text problems first, they are the creator's biggest complaints:
 - text (titles, plates, captions) covering the creator's face, eyes or mouth;
@@ -93,7 +97,16 @@ def frames(job: Job, bundle: Path, workdir: Path) -> list[Path]:
     assert job.plan is not None
     tiles = []
     for scene in sorted((s for s in job.plan.scenes if s.approved), key=lambda s: s.start):
-        at = min(scene.end - 0.2, scene.start + max(0.8, (scene.end - scene.start) * 0.6))
+        at = scene.start + max(0.8, scene.duration * .6)
+        if scene.template in {"stage-duel", "stage-story", "stage-title"}:
+            events = [scene.data.get("reveal_at"), scene.data.get("stamp_at")]
+            cards = scene.data.get("cards")
+            if isinstance(cards, list):
+                events.extend(card.get("at") for card in cards if isinstance(card, dict))
+            for when in events:
+                if isinstance(when, (int, float)) and scene.start < when < scene.end:
+                    at = max(at, when + .4)
+        at = min(scene.end - .2, at)
         shot = workdir / f"f-{scene.id}.png"
         subprocess.run([config.tool("ffmpeg"), "-v", "error", "-y", "-ss", f"{at:.2f}", "-i", str(preview),
                         "-frames:v", "1", str(shot)], check=True)
@@ -124,18 +137,19 @@ def review(job: Job, bundle: Path) -> dict[str, Any]:
         photos_sheet(job, work)
         plan = json.dumps({"scenes": [s.model_dump(include={"id", "start", "end", "mode", "template", "data"})
                                       for s in job.plan.scenes if s.approved],
+                           "caption_edits": [c.model_dump() for c in job.plan.caption_edits],
                            "photos": [a.model_dump() for a in job.plan.assets_needed]}, ensure_ascii=False)
         captions = "\n".join(f"{c.start:.1f}-{c.end:.1f} {c.text}" for c in job.captions)
         prompt = "\n\n".join([BRIEF, "What the creator says (captions, seconds):", captions, "The plan:", plan])
         # The brief goes in on stdin and the system prompt from a file: a long video's captions and plan run past Windows'
         # 32,767-character command line.
-        (work / "system.md").write_text(system_prompt(), encoding="utf-8")
+        (work / "system.md").write_text(system_prompt(job.style), encoding="utf-8")
         cmd = [config.claude_executable(), "-p", "Review this edit as briefed below.", "--model", config.PLANNER_MODEL, *config.thinking(),
                "--tools", "Read", "--allowedTools", "Read", "--system-prompt-file", str(work / "system.md"),
                "--json-schema", json.dumps(SCHEMA), "--output-format", "json",
                "--strict-mcp-config", "--disable-slash-commands", "--no-session-persistence", "--setting-sources", ""]
         started = time.monotonic()
-        proc = subprocess.run(cmd, input=prompt, capture_output=True, text=True, encoding="utf-8", cwd=str(work), timeout=900)
+        proc = config.run_claude_cli(cmd, input=prompt, capture_output=True, text=True, encoding="utf-8", cwd=str(work), timeout=900)
     if proc.returncode != 0:
         raise PlannerError(f"review failed: {(proc.stderr or proc.stdout)[-600:]}")
     result = json.loads(proc.stdout)

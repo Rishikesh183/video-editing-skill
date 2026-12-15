@@ -10,7 +10,7 @@ ticks "Remember this" on a re-plan note.
 - Clean spacing: nothing stacked on top of something else, and text never wraps unexpectedly.
 
 ## Sound
-- No whooshes, swooshes or whips. Use clicks, soft clicks, taps, ticks, pops and key sounds.
+- No whooshes, swooshes or whips. Every cue needs a matching spoken event or visible action. Silence is fine.
 - Sound effects are sparse: too many are disturbing. Mark only the arrivals that matter, not every element.
 
 ## Words and numbers

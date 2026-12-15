@@ -33,11 +33,17 @@ def prepare(job_id: str) -> None:
             job.video = media.probe(jdir / job.video.file)
             store.save(job)
         return
-    upright = media.normalize(jdir / job.video.file, jdir / "upright.mp4")
+    source = jdir / job.video.file
+    upright = media.normalize(source, jdir / "upright.mp4")
     job = store.load(job_id)
     job.video = media.probe(upright)
     if job.tighten:
-        cuts = tighten.plan_cuts(tighten.silences(upright), job.captions)
+        # Loudness normalisation can lift room tone above the silence threshold.
+        gaps = tighten.silences(source)
+        if sum(b-a for a, b in gaps) > job.video.duration_us / 1e6 * .65:
+            # On a very quiet recording, fall back to the normalised audio for pause detection.
+            gaps = tighten.silences(upright)
+        cuts = tighten.plan_cuts(gaps, job.captions, keep=.16, video=source)
         if cuts:
             tight = tighten.render(upright, cuts, job.video.duration_us / 1e6, jdir / "upright-tight.mp4")
             media.match_audio_length(tight)
@@ -51,7 +57,9 @@ def prepare(job_id: str) -> None:
     store.save(job)
 
 
-def plan(job_id: str, notes: str = "", fresh: bool = False, provider: str = "", revise: bool = False) -> None:
+def plan(job_id: str, notes: str = "", fresh: bool = False, provider: str = "", revise: bool = False,
+         done: str = "planned") -> None:
+    """`done` = the status once the plan is in; the review's fix round keeps "reviewing" so the app keeps waiting."""
     try:
         prepare(job_id)
         job = store.load(job_id)
@@ -68,7 +76,7 @@ def plan(job_id: str, notes: str = "", fresh: bool = False, provider: str = "", 
             new_plan = planner.plan_job(job, notes, fresh, provider or job.provider, revise)
         new_plan = normalize(align_to_mentions(new_plan, job.captions), job.video.duration_us / 1e6)
         job = store.load(job_id)
-        job.plan, job.status, job.error = new_plan, "planned", ""
+        job.plan, job.status, job.error = new_plan, done, ""
         job.renders, job.exports = [], {}
         job.review = None  # a new plan earns one fresh look after its first render
         store.save(job)
@@ -76,7 +84,7 @@ def plan(job_id: str, notes: str = "", fresh: bool = False, provider: str = "", 
         _fail(job_id, e)
 
 
-def render_and_export(job_id: str) -> None:
+def render_and_export(job_id: str, done: str = "rendered") -> None:
     try:
         prepare(job_id)
         job = store.load(job_id)
@@ -100,7 +108,7 @@ def render_and_export(job_id: str) -> None:
             exports[ratio] = rel
             warnings += [f"[{ratio}] {w}" for w in warn]
         job = store.load(job_id)
-        job.renders, job.exports, job.status = results, exports, "rendered"
+        job.renders, job.exports, job.status = results, exports, done
         job.error = "; ".join(warnings)[-1000:]
         store.save(job)
     except Exception as e:  # noqa: BLE001
@@ -140,11 +148,15 @@ def review_job(job_id: str, fix: bool = True) -> None:
             found["round"] = 1
             notes = review.fix_notes(found)
             if fix and found.get("edit_issues"):
-                plan(job_id, notes, True, "", True)
+                # The job says "reviewing" through the whole fix round: an in-between "planned" made the app stop
+                # waiting and show Render graphics with no import buttons while the PC was still working (2026-11-23).
+                plan(job_id, notes, True, "", True, done="reviewing")
                 if store.load(job_id).status == "error":
                     return
-                render_and_export(job_id)
-                job = set_status(store.load(job_id), "reviewing")
+                render_and_export(job_id, done="reviewing")
+                job = store.load(job_id)
+                if job.status == "error":
+                    return
                 found = review.review(job, review.bundle_for(job))
                 found["round"] = 2
         job = store.load(job_id)

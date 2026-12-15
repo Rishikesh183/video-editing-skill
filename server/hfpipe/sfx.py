@@ -19,6 +19,7 @@ SOUNDS = {
     "whoosh": 0.6, "whip": 0.28, "pop": 0.18, "key": 0.05, "key2": 0.05, "impact": 0.8,
     "riser": 1.2, "shutter": 0.35, "ding": 0.9, "swoosh_up": 0.45, "tick": 0.04, "boom": 1.4, "typing": 2.6,
     "bat_crack": 0.42, "crowd_cheer": 2.2, "click": 0.07, "soft_click": 0.09, "tap": 0.12,
+    "bails": 0.46, "page_turn": 0.48, "marker": 0.28, "score_flip": 0.19, "stadium": 1.35, "type_burst": 0.52,
 }
 
 
@@ -44,7 +45,7 @@ def _synth(name: str, seconds: float, seed: int) -> list[float]:
         elif name in ("key", "key2"):  # mechanical key: click transient + short body
             f = 1900 if name == "key" else 2400
             s = (noise * 0.7 + math.sin(2 * math.pi * f * t) * 0.4) * math.exp(-140 * t) + math.sin(2 * math.pi * 180 * t) * 0.25 * math.exp(-60 * t)
-        elif name == "typing":  # irregular key strokes, ~11 per second
+        elif name in ("typing", "type_burst"):  # irregular key strokes, ~11 per second
             k = int(t * 11.3)
             onset = (k + 0.35 * math.sin(k * 12.9898) ** 2) / 11.3
             dt = t - onset
@@ -73,6 +74,32 @@ def _synth(name: str, seconds: float, seed: int) -> list[float]:
         elif name == "crowd_cheer":  # swelling wash of band-limited noise with slow chatter
             swell = math.sin(math.pi * x) ** 0.7
             s = (noise - low) * swell * (0.75 + 0.25 * math.sin(2 * math.pi * 5.3 * t) * math.sin(2 * math.pi * 3.1 * t))
+        elif name == "bails":
+            # The stump resonates, then two lighter pieces of wood land separately.
+            s = 0.0
+            for onset, pitch, gain in ((0, 490, 1.), (.043, 1270, .57), (.117, 1680, .39), (.173, 1150, .16)):
+                dt = t-onset
+                if dt >= 0:
+                    s += gain*(noise*math.exp(-220*dt) + math.exp(-47*dt)*(
+                        math.sin(math.tau*pitch*dt) + .35*math.sin(math.tau*pitch*2.43*dt)))
+        elif name == "score_flip":
+            # A scoreboard flap lifts, then closes against its stop.
+            s = noise*.4*math.exp(-60*t)
+            if t > .064:
+                dt = t-.064
+                s += (noise*.58 + math.sin(math.tau*374*dt)*.72)*math.exp(-49*dt)
+        elif name == "marker":
+            s = (low + .13*math.sin(math.tau*(910*t+610*t*t)))*math.sin(math.pi*x)**.55
+            s *= .74+.22*math.sin(160*t)+.04*math.sin(417*t)
+        elif name == "page_turn":
+            s = (noise*.12+low)*(.6*math.exp(-((x-.18)/.1)**2)+math.sin(math.pi*x)**3)
+            if x > .72:
+                s += (.26*noise+.33*math.sin(980*t))*math.exp(-46*(t-.72*seconds))
+        elif name == "stadium":
+            # Overlapping distant voices with different pitch contours under a short crowd swell.
+            voices = sum(math.sin(math.tau*((172+29*k)*t+(15+k)*t*t)+k*1.73)
+                         *math.sin((5+.7*k)*t+k) for k in range(11))
+            s = (low+.06*voices)*math.sin(math.pi*x**.65)**1.3
         elif name == "ding":
             s = sum(math.sin(2 * math.pi * f * t) * a for f, a in ((1320, 0.6), (2640, 0.25), (3960, 0.1))) * math.exp(-4 * t)
         else:  # riser

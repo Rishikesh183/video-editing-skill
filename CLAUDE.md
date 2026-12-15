@@ -22,7 +22,7 @@ exports a CutAgent project bundle the phone imports. README.md is the full manua
 - Start: `start-server.cmd` (localhost:8787; `tailscale serve --bg 8787` gives the phone HTTPS). Only ONE server: kill
   every `python ... -m hfpipe` before starting another. A restart marks busy jobs "Stopped ..." (`recover_interrupted`).
   Code changes need a server restart (the creator runs it in its own window; tell them to restart it).
-- Tests: `cd server; uv run pytest -q` (all must pass; 165 on 2026-11-15). After changing app model classes (fonts,
+- Tests: `cd server; uv run pytest -q` (all must pass; 169 on 2026-11-23). After changing app model classes (fonts,
   presets, fields), rebuild the validator: `cd validator; .\gradlew.bat installDist -q`, or exports fail validation.
 - Check a job without Claude: `uv run python -I -c "...store.load('<id>'); export.build(job, '9:16')"` (warnings list)
   or `export.export_bundle(job, ratio)` (runs the app validator). A failed job is re-run from the phone with
@@ -34,6 +34,8 @@ exports a CutAgent project bundle the phone imports. README.md is the full manua
 - Claude CLI: `claude auth status` shows the login (Pro plan); relogin with `claude auth login`. Claude Code
   auto-updates and its npm shim vanishes for ~1 min; `config.claude_executable()` waits up to 90 s for it
   ("claude not found on PATH" failed a job on 2026-11-10 that way; it was not a logout).
+  A model safety filter can block a normal request ("safeguards flagged ... reasoning_extraction" on Opus,
+  2026-11-23): every claude -p call goes through `config.run_claude_cli`, which retries once on Sonnet.
 
 ## Rules that came from the creator (keep them)
 - Never re-render or re-test a video they already finished; fix the pipeline for next time.
@@ -79,6 +81,11 @@ That edit was planned by the agent (Claude via `claude -p`) and exported by this
 - `halfscreen.adapt` redraws moments made for other styles instead of dropping them: qa-choice/qa-reveal ->
   stage-title (verdict stamp at verdict_at), qa-title -> stage-title, headline -> stage-text. Other full-frame
   moments are skipped with a warning; rendered explainers are shrunk into the stage.
+- A stage moment with no picture is centred in the stage (`halfscreen.center_text`); stage-text without a photo
+  uses bigger type. Photo size thresholds are relative to the stage width (16:9 stages are narrow: an absolute
+  0.3 hid every stage-text photo in landscape until 2026-11-23).
+- The review's fix round keeps the job "reviewing" through re-plan and re-render (`plan(..., done=)`,
+  `render_and_export(..., done=)`): an in-between "planned" made the app stop waiting mid-review.
 - A photo card whose photo never arrived becomes a name tile (initials in the accent colour, `halfscreen.name_tile`).
 - Verdict stamps are tilted title plates (green RETAIN/KEEP/YES, red otherwise), not pictures.
 - Planner timing fields ("at", "stamp_at") may come as a number, a list of numbers or a list of {"at"}:

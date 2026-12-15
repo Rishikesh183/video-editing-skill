@@ -88,10 +88,16 @@ timestamps, results or statistics: quote the script, or use bars and blank lines
 labels such as "Claim file" are fine.
 
 ## Sounds
-"sounds" lists the cues for this scene in seconds: at most one every 2-3 seconds, only on the arrivals that matter. Use "click"
-for buttons, chips and cards landing, "soft_click" for lighter changes, "tap" for quiet steps, "tick" for counters
-and small repeated items, "pop" for playful arrivals, "key" for a single keystroke, "typing" under a type-on, "ding"
-for a payoff (at most once per scene), "impact" for one big stamp or slam (rarely). No sound in the first 0.1 s.
+Start with an empty "sounds" list. Keep the first 3.5 seconds of the film clean. Usually one sound is enough
+for a whole beat. Place it on the action itself. "at" is seconds from this scene's start.
+- Cricket cues need an "anchor" copied verbatim from the timed words near the event. Use bat_crack for a shot
+  actually played, bails only for the stumps being broken, stadium only for a real celebration or crowd roar.
+  Leave predictions, targets, hypothetical outcomes, historic aggregates and comparisons quiet.
+- For a visual cue use the exact animated HTML id selector as "anchor", e.g. "#runs". Match "at" to the
+  animation. Use score_flip as KIT.count finishes, page_turn on a physical page, shutter on an actual photo snap,
+  marker on an underline, type_burst during KIT.type, impact for a heavy stamp, tap for a visible press.
+  Give KIT.count and KIT.type numeric start and duration arguments so the mixer can sync them exactly.
+- Ordinary transitions, background movement, subtitles, title entrances and static portraits stay silent.
 
 ## On a fix
 If "Fix these" appears, the current scene is given too. Change exactly what is listed and keep everything else.

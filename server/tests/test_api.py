@@ -207,3 +207,36 @@ def test_a_failed_review_keeps_the_finished_edit(monkeypatch):
     pipeline.render_and_review(job.id)
     done = store.load(job.id)
     assert done.status == "rendered" and done.exports and "session limit reached" in done.error
+
+
+def test_fix_round_stays_reviewing_until_done(monkeypatch):
+    """The app waits while a job is busy; an in-between "planned" made it give up mid-review (2026-11-23)."""
+    job, pipeline = _rendered_job(monkeypatch)
+    statuses = []
+    real_save = store.save
+
+    def save(j):
+        statuses.append(j.status)
+        return real_save(j)
+
+    monkeypatch.setattr(pipeline.store, "save", save)
+    rounds = iter([{"summary": "x", "edit_issues": [{"scene_id": "s1", "problem": "p", "fix": "f"}], "photo_issues": []},
+                   {"summary": "fixed", "edit_issues": [], "photo_issues": []}])
+    monkeypatch.setattr(pipeline.review, "review", lambda j, b: next(rounds))
+    monkeypatch.setattr(pipeline.review, "bundle_for", lambda j: None)
+
+    def fake_plan(job_id, notes, fresh, provider, revise, done="planned"):
+        j = store.load(job_id)
+        j.status = done
+        store.save(j)
+
+    def fake_render(job_id, done="rendered"):
+        j = store.load(job_id)
+        j.status = done
+        store.save(j)
+
+    monkeypatch.setattr(pipeline, "plan", fake_plan)
+    monkeypatch.setattr(pipeline, "render_and_export", fake_render)
+    pipeline.review_job(job.id, True)
+    assert statuses[:-1] and set(statuses[:-1]) == {"reviewing"} and statuses[-1] == "rendered"
+    assert store.load(job.id).review["round"] == 2

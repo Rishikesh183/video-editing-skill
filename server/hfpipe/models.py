@@ -57,7 +57,13 @@ class AssetSlot(BaseModel):
     cutout: bool = False  # shown with the background removed: the creator can send a ready transparent PNG
 
 
+class CaptionEdit(BaseModel):
+    cue: int
+    text: str
+
+
 class Plan(BaseModel):
+    caption_edits: list[CaptionEdit] = Field(default_factory=list)
     story: str = ""  # the planner's editor notes (beats and pictures), written before the scenes
     theme: str = ""  # voice videos: colour theme picked to fit the script (voice.THEMES)
     scenes: list[Scene]
@@ -90,4 +96,5 @@ class Job(BaseModel):
     cut_points: list[float] = Field(default_factory=list)  # seconds on the tightened take where something was cut
     review: dict | None = None  # last self-review: {summary, edit_issues, photo_issues, round}
     style: str = ""  # planner/styles/<style>.md to follow; empty = the house style
+    pace: Literal["auto", "measured", "quick"] = "auto"
     mode: Literal["talking", "voice"] = "talking"  # voice = a voice recording only; the whole picture is generated

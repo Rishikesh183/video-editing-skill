@@ -514,7 +514,9 @@ def test_half_screen_keeps_the_creator_in_the_window_all_the_way(monkeypatch):
     assert not any("headline" in w for w in warnings) and not any(t["id"].startswith("tp-") for t in project["titles"])
     assert any(t["id"].startswith("sg-") and t["id"].endswith("-h") for t in project["titles"])
     caps = [t for t in project["titles"] if t.get("captionGroupId")]
-    assert caps and all(t["y"] < 0.35 and t["font"] == "poppins" for t in caps)  # inside the window
+    assert caps and all(t["y"] < 0.35 and t["font"] == "montserrat_black" for t in caps)  # inside the window
+    assert all(t["wordStyle"]["pattern"] == "karaoke" and t["capitalize"] for t in caps)
+    assert all(len(t["wordStartsUs"]) == len(t["text"].split()) for t in caps)
     assert any(i["id"].startswith("sg-card-") for i in project["images"])
     # the stage moment held until the next one (no empty stage between 3 s and 4 s)
     title = next(t for t in project["titles"] if t["id"] == "sg-t1-t")

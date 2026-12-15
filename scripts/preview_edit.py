@@ -232,7 +232,30 @@ for title in (x for x in project["titles"] if args.captions or not x.get("captio
         last = f"tx{n_text}"
         n_text += 1
 
-    if preset in ("typewriter", "word_reveal", "count_up"):
+    word_style = title.get("wordStyle", {})
+    starts = title.get("wordStartsUs", [])
+    if (measure and word_style.get("pattern") == "karaoke" and starts and len(starts) == len(text.split())):
+        # Draw on one baseline per line, so descending letters never shift adjacent words.
+        lines = wrap(text, per_line, measure, max_px).splitlines()
+        bounds = [ts + sec(u) for u in starts] + [te]
+        index = 0
+        for row, line in enumerate(lines):
+            base = title["y"]*H + (row - (len(lines)-1)/2)*size*1.15 + size*.35
+            prefix = ""
+            for token in line.split():
+                pos = title["x"]*W - measure(line)/2 + measure(prefix)
+                a, b = bounds[index:index+2]
+                (work / f"t{n_text}.txt").write_text(token, encoding="utf-8")
+                for layer, (colour, visible) in enumerate(((title["color"], f"gte(t,{ts:.6f})*lt(t,{te:.6f})"),
+                                                          (word_style["highlightColor"], f"gte(t,{a:.6f})*lt(t,{b:.6f})"))):
+                    graph.append(f"[{last}]drawtext=fontfile={fname}:textfile=t{n_text}.txt:expansion=none:"
+                                 f"fontsize={size}:fontcolor={colour}{style}:x={pos:.1f}:y={base:.1f}:y_align=baseline"
+                                 f":enable='{visible}'[kw{n_text}{layer}]")
+                    last = f"kw{n_text}{layer}"
+                n_text += 1
+                index += 1
+                prefix += token + " "
+    elif preset in ("typewriter", "word_reveal", "count_up"):
         if preset == "count_up":
             c = title.get("counter", {})
             frm, to, dec = float(c.get("from", 0)), float(c.get("to", 0)), int(c.get("decimals", 0))

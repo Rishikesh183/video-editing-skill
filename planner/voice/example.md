@@ -51,4 +51,4 @@ KIT.slide(tl, "#s1", 9.0, -30, 0); KIT.slide(tl, "#s2", 9.4, -30, 0); KIT.dim(tl
 KIT.wire(tl, "#w4", 10.0); KIT.wire(tl, "#w5", 10.0); KIT.pop(tl, "#judge", 10.2); KIT.lit(tl, "#judge", 10.3);
 KIT.pop(tl, "#rule", 11.2); KIT.type(tl, "#rule", "No verdict without positive evidence.", 11.4, 1.4);
 
-sounds: tap 0.5, tick 1.2, tick 1.5, soft_click 3.3, click 6.3, click 8.5, tick 9.0, tick 9.4, click 10.2, typing 11.4
+sounds: [{"sound":"type_burst","at":11.4,"anchor":"#rule"}]

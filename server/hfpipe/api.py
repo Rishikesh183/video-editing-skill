@@ -1,6 +1,7 @@
 """HTTP API used by the CutAgent phone app (over LAN or Tailscale)."""
 
 import hmac
+import base64
 import shutil
 import tempfile
 from pathlib import Path
@@ -10,9 +11,9 @@ from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, Request
 from fastapi.responses import FileResponse, HTMLResponse
 from pydantic import BaseModel
 
-from . import config, pipeline, planner, render, seo, store, usage, voice
+from . import config, pipeline, planner, press, render, seo, store, usage, voice
 from .media import probe, to_png
-from .models import ORIENT, Job, Plan
+from .models import ORIENT, Job
 from .plan import normalize, slug
 from .srt import parse_srt
 
@@ -70,7 +71,7 @@ def view(job: Job) -> dict[str, Any]:
             assets.append({**a.model_dump(), "in_library": False, "ready": ready})
     out["assets"] = assets
     out["missing_assets"] = [a["slot"] for a in assets if not a["ready"]]
-    out["templates"] = ["story", "screen"] if job.mode == "voice" else render.available_templates()
+    out["templates"] = ["story", "screen"] if job.mode == "voice" else sorted(set(render.available_templates()) | render.NATIVE_TEMPLATES)
     out["limits"] = usage.job_limits(job.id)
     out["seo"] = seo.load(job.id)
     out["seo_writing"] = seo.writing(job.id)
@@ -100,6 +101,7 @@ def create_job(
     provider: str = Form(""),
     tighten: bool = Form(False),
     style: str = Form(""),
+    pace: str = Form("auto"),
     mode: str = Form("talking"),
 ) -> dict[str, Any]:
     is_voice = mode == "voice"
@@ -131,6 +133,7 @@ def create_job(
         provider = "claude"
     job = store.save(Job(id=job_id, ratios=wanted, video=info, captions=cues, script=script, provider=provider,
                          tighten=tighten and not is_voice,
+                         pace=pace if not is_voice and pace in planner.PACES else "auto",
                          style=style if style in (voice.LOOKS if is_voice else planner.styles()) else "",
                          mode="voice" if is_voice else "talking"))  # type: ignore[arg-type]
     if auto_plan:
@@ -157,6 +160,7 @@ class PlanRequest(BaseModel):
     revise: bool = True  # update the current plan (keep what works) instead of planning from scratch
     remember: bool = False  # also save the notes as a standing preference for all future plans
     style: str | None = None  # switch the job's editing style ("" = house style); None keeps it
+    pace: str | None = None
 
 
 @app.post("/jobs/{job_id}/plan")
@@ -165,14 +169,22 @@ def replan(job_id: str, body: PlanRequest) -> dict[str, Any]:
     if job.status in ("planning", "rendering"):
         raise HTTPException(409, f"job is {job.status}")
     allowed = voice.LOOKS if job.mode == "voice" else set(planner.styles())
+    changed = False
     if body.style is not None and (body.style == "" or body.style in allowed):
+        changed = job.style != body.style
         job.style = body.style
+    if job.mode != "voice" and body.pace in planner.PACES:
+        changed |= job.pace != body.pace
+        job.pace = body.pace
     if body.remember and body.notes.strip():
         (voice.remember if job.mode == "voice" else planner.remember)(body.notes)
     if body.provider in config.PROVIDERS and job.mode != "voice":
         job.provider = body.provider
     job = pipeline.set_status(job, "planning")
-    pipeline.submit(pipeline.plan, job_id, body.notes, body.fresh, job.provider, body.revise and job.plan is not None)
+    notes = body.notes
+    if changed and job.mode != "voice":
+        notes += "\nAdapt the current plan to the selected style and pace, replacing incompatible templates and timings. Keep photo slots."
+    pipeline.submit(pipeline.plan, job_id, notes, body.fresh, job.provider, body.revise and job.plan is not None)
     return view(job)
 
 
@@ -205,7 +217,7 @@ def edit_scene(job_id: str, scene_id: str, patch: ScenePatch) -> dict[str, Any]:
         job.status = "planned"
         return view(store.save(job))
     try:
-        job.plan = normalize(Plan(scenes=scenes, assets_needed=job.plan.assets_needed), job.video.duration_us / 1e6)
+        job.plan = normalize(job.plan.model_copy(update={"scenes": scenes}), job.video.duration_us / 1e6)
     except ValueError as e:
         raise HTTPException(400, str(e)) from e
     job.status = "planned"
@@ -288,6 +300,55 @@ class SeoRequest(BaseModel):
     notes: str = ""  # e.g. "more about the auction", "shorter title"
 
 
+@app.get("/jobs/{job_id}/thumbnail/{orientation}")
+def get_thumbnail(job_id: str, orientation: str) -> FileResponse:
+    _job(job_id)
+    if orientation not in ("portrait", "landscape") or not (seo.load(job_id) or {}).get("thumbnail"):
+        raise HTTPException(404, "Thumbnail not ready")
+    path = store.job_dir(job_id) / f"thumbnail-{orientation}.jpg"
+    if not path.is_file():
+        raise HTTPException(404, "Thumbnail missing. Rewrite upload copy to rebuild it.")
+    return FileResponse(path, media_type="image/jpeg", filename=path.name, headers={"Cache-Control":"no-store"})
+
+
+@app.post("/press/plan")
+def plan_post(story: str = Form(..., min_length=1, max_length=6000)):
+    try:
+        text = press.resolve_story(story)
+        if len(text) < 8 or len(text) > 6000:
+            raise ValueError("Paste the story in 8 to 6000 characters.")
+        return press.plan(text)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from None
+    except (planner.PlannerError, OSError) as exc:
+        raise HTTPException(502, "The editor could not plan this post. Try again or choose a layout manually.") from exc
+
+
+@app.post("/press/render")
+def render_post(design: str = Form(..., max_length=12000), job_id: str = Form(""),
+                photo: UploadFile | None = File(None)):
+    """Fast, stateless proof. The same bytes become the saved image; no planner call during editing."""
+    try:
+        spec = press.Design.model_validate_json(design)
+    except ValueError:
+        raise HTTPException(422, "Check the text lengths and use up to 24 names.") from None
+    try:
+        pic = None
+        if photo is not None:
+            if (photo.size or 0) > 16*1024*1024:
+                raise ValueError("Choose a photo under 16 MB.")
+            pic = press.open_photo(photo.file)
+        elif job_id:
+            job = _job(job_id)
+            slot = ((seo.load(job.id) or {}).get("thumbnail") or {}).get("slot")
+            pic = press.job_photo(job, slot)
+        return {"jpeg": base64.b64encode(press.render(spec, pic)).decode("ascii")}
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from None
+    except OSError:
+        raise HTTPException(422, "Could not open that picture. Try a JPEG or PNG.") from None
+
+
 @app.post("/jobs/{job_id}/seo")
 def write_seo(job_id: str, body: SeoRequest) -> dict[str, Any]:
     """(Re)write the YouTube/Instagram title, description and keywords in the background; the app polls."""
@@ -308,8 +369,9 @@ def get_seo_text(job_id: str) -> FileResponse:
 
 
 @app.get("/styles")
-def list_styles() -> list[str]:
-    return planner.styles()
+def list_styles(details: bool = False) -> list[str] | dict[str, list[str]]:
+    styles = planner.styles()
+    return {"styles": styles, "paces": list(planner.PACES)} if details else styles
 
 
 @app.get("/lessons")

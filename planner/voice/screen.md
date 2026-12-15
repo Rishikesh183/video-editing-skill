@@ -20,7 +20,8 @@ Honesty: show what the screen really shows. If the brief or the words claim some
 (for example the words say a row is Contradicted but it reads Supported), frame the part that is true and avoid the
 contradicting detail, and describe the mismatch in "note". Otherwise leave "note" empty.
 
-"sounds" lists cues in seconds: "click" when the camera lands on a detail or a callout appears, "soft_click" for
-lighter steps, "tap" for quiet moves, "pop" for the ring. No whooshes exist. 2-4 cues per scene.
+"sounds" is usually empty. If one detail deserves attention, choose marker with anchor "ring" for a visible
+ring, or tap with anchor "callout" for an important callout. Set "at" to the exact local start of that element.
+Keep pans, zooms, cuts, the opening 3.5 seconds of the video and routine annotations silent.
 
 If "Fix these" appears, the current direction is given too. Change exactly what is listed.

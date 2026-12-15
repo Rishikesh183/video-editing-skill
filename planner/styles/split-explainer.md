@@ -7,8 +7,9 @@
   with dark text for facts, a red pill for the key fact, a green arrow badge leading the first pill.
 - Maths is written out step by step ("50 - 27.3 overs", "22.3 overs left", "Run rate 117 / 18 = 6.5").
 - Typography: clean sans (Inter/Montserrat), sentence case, small-to-medium; colour only on the key value.
-- Motion: pills pop in, screenshots ease in and drift, no flashy transitions; a sound on every new pill.
-- Pacing: a new element every 1-1.5 s inside the panel while the creator explains.
+- Motion stays quiet. Let the screenshot settle before the first callout. Save one click for the result.
+- Hold the same screenshot while the creator explains it. Reveal each relevant figure on its spoken cue.
+  Keep the unit beside the number. Return to the creator on the conclusion, after the viewer has read the result.
 - Building blocks: split (photo + callouts, or value + callouts), compare-bars and stat-hero for numbers,
   headline over the face for the hook.
 - Do: show the evidence (screenshot), then annotate it. Don't: decorate with stage backdrops or props.

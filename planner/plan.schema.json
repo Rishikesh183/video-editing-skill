@@ -7,6 +7,16 @@
     "assets_needed"
   ],
   "properties": {
+    "caption_edits": {
+      "type": "array",
+      "description": "English caption corrections keyed by original 1-based SRT cue. Keep all digits and their order.",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["cue", "text"],
+        "properties": {"cue": {"type": "integer"}, "text": {"type": "string"}}
+      }
+    },
     "story": {
       "type": "string",
       "description": "Editor's notes written BEFORE choosing scenes: the video's hook, beats and payoff, and for each beat the cricket picture a top editor would show (not the literal words)."
@@ -80,7 +90,7 @@
     },
     "theme": {
       "type": "string",
-      "description": "Colour theme for the whole video when the style asks for one (half-screen: pitch|navy|crimson|night|royal); empty otherwise."
+      "description": "Colour theme for the whole video when the style asks for one (half-screen: gold|pitch|navy|crimson|night|royal); empty otherwise."
     }
   }
 }

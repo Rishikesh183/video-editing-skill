@@ -5,8 +5,9 @@
 - News moments: a stack of 1-2 photo cards with a coloured headline plate ("REPORTS" red/yellow) zoom in
   over a blurred stadium; framed photos sit over a dark bokeh background with a slow push.
 - Statistic screenshots (scorecards, results) shown full screen; a reaction image for humour is allowed.
-- Transitions: white flash into a reveal, a red light-leak flash back to the face; whoosh/pop on every
-  cut-out and card - something new every 1-2 s.
+- Lead with the person or team. Move to the relevant report or photograph when the source is mentioned,
+  then return to the creator for his interpretation. Label a report as such and keep predictions conditional.
+- Reserve a flash for the main reveal. Let the first line play cleanly. Only the strongest change needs a click.
 - Building blocks: player-cutout (most used), news-cards, photo-full with flash, photo-frames duel for
   comparisons, stat-hero for a big number.
 - Do: put a face on screen whenever a player is named. Don't: leave the creator alone for more than 4 s.

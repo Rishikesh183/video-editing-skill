@@ -35,3 +35,11 @@ Instagram
   lines; at most two emoji in the whole caption.
 - alt_text: one plain sentence describing the reel for search and screen readers (who is in it, what it is
   about), <= 200 characters.
+
+Thumbnail
+- Also art-direct a static cover using the supplied motion layouts and theme. Pick "split" for a portrait,
+  "news" for wide action, or "stat" for a single decisive number. Use the subject in headline and the tension
+  in accent (1–3 words each, under 6 words together). For stat put the number and unit in accent. The cover
+  should complement the YouTube title. Keep detail and credit empty. Use only facts in the source.
+- Pick the best matching photo slot from the job's list or "" if none fits. Never invent a slot.
+  In photo give one short, specific request for the ideal picture. In why explain your choice in one line.

@@ -2,7 +2,7 @@
 `training_videos/half-head.mp4`, analysed frame by frame).
 
 - A landscape take sits in a 16:9 window across the top of the 9:16 frame (thin light frame, soft shadow), with the
-  captions small and sentence case along the bottom of that window. A vertical take sits in a ringed circle at the
+  short uppercase captions along the bottom of that window. A vertical take sits in a ringed circle at the
   top instead (the creator's choice for vertical footage).
 - Everything below is the "stage": a designed backdrop (dark at the top, glowing toward the bottom, film grain and
   a few specks of dust) in one colour theme for the whole video, so the type, the photos and the background match.
@@ -24,13 +24,21 @@ from pathlib import Path
 from typing import Any, Callable
 
 STYLE = "half-screen"
-TEMPLATES = {"stage-title", "stage-photos", "stage-number", "stage-list", "stage-quote", "stage-text"}
+EDITIONS = {"match-desk": "teal", "long-read": "claret"}
+TEMPLATES = {"stage-title", "stage-photos", "stage-number", "stage-list", "stage-quote", "stage-text",
+             "stage-duel", "stage-story"}
 STAGE_ID = "stage-bg"
 SECOND = 1_000_000
 
 # One theme per video, picked to fit the subject (team colours, mood). bg top/bottom = the vertical gradient, glow =
 # the light pooling at the bottom, accent = the payoff word / numbers, muted = labels, ring = the circle's ring.
 THEMES: dict[str, dict[str, str]] = {
+    "gold": {"top": "#090F19", "bottom": "#102036", "glow": "#224068", "accent": "#FFD52F", "muted": "#D3E0ED",
+             "ring": "#FFD52F"},
+    "teal": {"top": "#041721", "bottom": "#0C3541", "glow": "#17616A", "accent": "#B9FA68", "muted": "#ACD4D2",
+             "ring": "#B9FA68"},
+    "claret": {"top": "#190F18", "bottom": "#481925", "glow": "#782934", "accent": "#FFBA85", "muted": "#F4CFC3",
+               "ring": "#FFBA85"},
     "pitch": {"top": "#07110A", "bottom": "#2F6A2C", "glow": "#5FAE4A", "accent": "#FFC72C", "muted": "#A9C2A5",
               "ring": "#E10600"},
     "navy": {"top": "#050916", "bottom": "#183477", "glow": "#3F6FD8", "accent": "#FFC72C", "muted": "#A8B6D8",
@@ -125,9 +133,10 @@ def face_geometry(face: tuple[float, float, float, float] | None, aspect: float,
 
 
 def caption_style(lay: Layout) -> dict[str, Any]:
-    """Small sentence-case captions along the bottom of the window (inside it) or just under the circle."""
+    """One active word, with stable line metrics so a highlight never shifts its neighbours."""
     return {"x": (lay.window[0] + lay.window[2]) / 2, "y": round(lay.caption_y, 4), "size": lay.caption_size,
-            "wrapWidth": lay.caption_span, "font": SANS, "bold": True, "color": "#FFFFFF", "capitalize": False,
+            "wrapWidth": lay.caption_span, "font": "montserrat_black", "bold": True, "color": "#FFFFFF", "capitalize": True,
+            "wordStyle": {"pattern": "karaoke", "highlightColor": "#FFD52F", "emphasisScale": 1.0},
             "decoration": {"strokeColor": "#000000", "strokeWidth": 2.5}}
 
 
@@ -149,7 +158,7 @@ def _key(*parts: Any) -> str:
     return hashlib.sha1(repr((DRAW_VERSION, *parts)).encode()).hexdigest()[:12]
 
 
-DRAW_VERSION = 3  # bump when a drawing changes so cached PNGs refresh
+DRAW_VERSION = 4  # bump when a drawing changes so cached PNGs refresh
 
 
 def backdrop(theme_name: str, canvas: tuple[int, int], seed: int = 11):
@@ -198,7 +207,11 @@ def stage_png(theme_name: str, lay: Layout, dest_dir: Path) -> Path:
     if dest.exists():
         return dest
     dest_dir.mkdir(parents=True, exist_ok=True)
-    im = backdrop(theme_name, lay.canvas)
+    if theme_name in EDITIONS.values() or theme_name == "gold":
+        from .editorial import field
+        im = field(theme_name, lay)
+    else:
+        im = backdrop(theme_name, lay.canvas)
     x0, y0, x1, y1 = (round(lay.window[0] * w), round(lay.window[1] * h), round(lay.window[2] * w), round(lay.window[3] * h))
     unit = h / 1280
     shadow = Image.new("L", (w, h), 0)
@@ -230,7 +243,7 @@ def stage_png(theme_name: str, lay: Layout, dest_dir: Path) -> Path:
     else:
         width = round(2.2 * unit * 2)
         rd.rounded_rectangle((x0 * 2 - width // 2, y0 * 2 - width // 2, x1 * 2 + width // 2, y1 * 2 + width // 2),
-                             round(16 * unit) + width // 2, outline=FRAME, width=width)
+                             round(16 * unit) + width // 2, outline=theme(theme_name)["ring"] if theme_name == "gold" else FRAME, width=width)
     im.alpha_composite(ring.resize((w, h), Image.LANCZOS))
     im.save(dest)
     return dest
@@ -611,7 +624,7 @@ Built = tuple[list[dict[str, Any]], list[dict[str, Any]], list[tuple[int, str, f
 def stage_title(sid: str, data: dict[str, Any], start: int, end: int, kit: Kit) -> Built:
     """The name title: two lines of Anton (white, then the accent), a sub-line, an optional red stamp and question
     pill; the player's cut-out rises on the right."""
-    images, titles, cues = [], [], []
+    images, titles = [], []
     x0, y0, x1, y1 = kit.lay.stage
     line1, line2 = _clean(data.get("title"), 24), _clean(data.get("highlight"), 24)
     if line1 and not line2 and len(line1.split()) > 1:
@@ -623,6 +636,17 @@ def stage_title(sid: str, data: dict[str, Any], start: int, end: int, kit: Kit) 
     cx = x0 + col / 2
     align = "left" if cut else "center"
     span = col * kit.width_720
+    if not cut and line1 and line2 and not (stamp or pill) and len(line1) <= 5:
+        # A short team name can carry a poster on its own when no cut-out was supplied.
+        from .editorial import _line
+        h = y1-y0
+        titles = [_line(kit, "t1-"+sid, line1, start, end, cx, y0+.30*h, col, 255*h, "#FFFFFF"),
+                  _line(kit, "t2-"+sid, line2, start+150_000, end, cx, y0+.63*h, col, 147*h, kit.th["accent"],
+                        entrance="slide_up")]
+        if sub:
+            titles.append(_line(kit, "sub-"+sid, sub, start+350_000, end, cx, y0+.82*h, col, 55*h,
+                                kit.th["muted"], font=SANS))
+        return [], titles, []
     size = min(_fit(w, 76.0, DISPLAY, span) for w in (line1, line2) if w) if (line1 or line2) else 76.0
     y = y0 + (0.075 if kit.lay.portrait else 0.12)
     step = size * 0.98 / 720
@@ -635,7 +659,6 @@ def stage_title(sid: str, data: dict[str, Any], start: int, end: int, kit: Kit) 
                              entrance={"preset": "slide_up", "durationUs": 380_000}, **extra))
         bottom = y + size * 0.45 / 720
         y += step
-    cues.append((start, "pop", 0.35))
     y = bottom + 0.012
     if sub:
         from . import native
@@ -662,13 +685,11 @@ def stage_title(sid: str, data: dict[str, Any], start: int, end: int, kit: Kit) 
                              decoration={"background": ink, "backgroundOpacity": 1.0, "padding": pad,
                                          "cornerRadius": 6.0, "strokeColor": "#000000", "strokeWidth": 0.0},
                              entrance={"preset": "pop", "durationUs": 220_000}))
-        cues.append((at, "impact", 0.45))
         y += 0.04 + sh
     if pill:
         at = min(end - 600_000, start + 2_000_000)
         px = cx if left is None else left + _pill_width(pill, 17.0, kit) / 2
         titles.append(_pill(f"sg-pill-{sid}", pill, at, end, px, y + 0.035, 17.0))
-        cues.append((at, "click", 0.4))
     if cut:
         png = faded_cutout(cut, kit.workdir)
         pw, ph = _png_h(png)
@@ -679,7 +700,7 @@ def stage_title(sid: str, data: dict[str, Any], start: int, end: int, kit: Kit) 
         cy2 = min(1.0, y1 + 0.06) - h / 2
         images.insert(0, _image(f"sg-cut-{sid}", kit.still(f"stage-cut-{slot}", png), start + 200_000, end, cx2, cy2,
                                 width, "slide_left", 520_000))
-    return images, titles, cues
+    return images, titles, []
 
 
 def _pill_width(text: str, size: float, kit: Kit) -> float:
@@ -692,7 +713,7 @@ def _pill_width(text: str, size: float, kit: Kit) -> float:
 
 def stage_photos(sid: str, data: dict[str, Any], start: int, end: int, kit: Kit) -> Built:
     """A label and a big accent number over 1-3 dashed slots; the photo cards drop into them as each is named."""
-    images, titles, cues = [], [], []
+    images, titles = [], []
     x0, y0, x1, y1 = kit.lay.stage
     cards = [c for c in (data.get("cards") or []) if isinstance(c, dict) and c.get("photo")][:3]
     found = [(c, kit.photo_file(str(c["photo"]))) for c in cards]  # a missing photo becomes a name tile
@@ -710,10 +731,9 @@ def stage_photos(sid: str, data: dict[str, Any], start: int, end: int, kit: Kit)
                      "counter": {"from": 0.0, "to": parsed[0], "decimals": parsed[1], "prefix": "", "suffix": ""}}
         titles.append(_title(f"sg-val-{sid}", value, start + 200_000, end, (x0 + x1) / 2, y + 0.03, 70.0, DISPLAY,
                              kit.th["accent"], **extra))
-        cues.append((start + 200_000, "pop", 0.35))
         y += 0.09
     if not found:
-        return images, titles, cues
+        return images, titles, []
     n = max(len(found), int(data.get("slots") or 0) if str(data.get("slots") or "").isdigit() else 0)
     n = min(3, max(1, n))
     w, h = kit.lay.canvas
@@ -740,13 +760,12 @@ def stage_photos(sid: str, data: dict[str, Any], start: int, end: int, kit: Kit)
         cy = top - pad / h + ph / h / 2
         images.append(_image(f"sg-card-{sid}-{i}", kit.still(f"stage-card-{_key(str(path), name, c.get('tag'))}", png),
                              at, end, xs[i], cy, width, "pop", 300_000))
-        cues.append((at, "pop", 0.4))
-    return images, titles, cues
+    return images, titles, []
 
 
 def stage_number(sid: str, data: dict[str, Any], start: int, end: int, kit: Kit) -> Built:
     """A big number counting up in the accent colour, a label above it, a line under it, a photo card below."""
-    images, titles, cues = [], [], []
+    images, titles = [], []
     x0, y0, x1, y1 = kit.lay.stage
     cx = (x0 + x1) / 2
     label, sub, pill = _clean(data.get("label"), 30), _clean(data.get("sub"), 40), _clean(data.get("pill"), 26)
@@ -770,7 +789,6 @@ def stage_number(sid: str, data: dict[str, Any], start: int, end: int, kit: Kit)
                      "counter": {"from": 0.0, "to": parsed[0], "decimals": parsed[1], "prefix": prefix, "suffix": suffix}}
         titles.append(_title(f"sg-val-{sid}", final, start + 150_000, end, cx, y + size / 720 * 0.45, size, DISPLAY,
                              kit.th["accent"], **extra))
-        cues.append((start + 150_000, "pop", 0.4))
         y += size / 720 * 0.95 + 0.03
     if sub:
         titles.append(_title(f"sg-sub-{sid}", sub, start + 500_000, end, cx, y, 18.0, SANS, kit.th["muted"],
@@ -780,25 +798,23 @@ def stage_number(sid: str, data: dict[str, Any], start: int, end: int, kit: Kit)
         room = y1 - y - (0.07 if pill else 0.02)
         w, h = kit.lay.canvas
         width = min(0.66 if kit.lay.portrait else 0.32, room * h * 1.3 / w * 0.85)
-        if width > 0.3:  # a thumbnail reads as a mistake: no photo rather than a tiny one
+        if width > 0.33 * (x1 - x0):  # a thumbnail reads as a mistake (relative to the stage: 16:9 stages are narrow)
             png = card_png(path, "", "", "", kit.th, round(width * w), kit.workdir, 1.3, kit.unit)
             ph = _height(png, _png_h(png)[0] / w, kit.lay.canvas)
             at = min(end - 600_000, start + 600_000)
             images.append(_image(f"sg-ph-{sid}", kit.still(f"stage-photo-{_key(str(path), width)}", png), at, end, cx,
                                  y + ph / 2 - 0.01, _png_h(png)[0] / w, "slide_up", 450_000))
-            cues.append((at, "click", 0.3))
             y += ph
     if pill:
         at = min(end - 500_000, start + 1_500_000)
         titles.append(_pill(f"sg-pill-{sid}", pill, at, end, cx, min(y1, y + 0.02)))
-        cues.append((at, "click", 0.35))
-    return images, titles, cues
+    return images, titles, []
 
 
 def stage_list(sid: str, data: dict[str, Any], start: int, end: int, kit: Kit) -> Built:
     """A heading and up to four numbered rows; every row shows dim from the start and lights up (tag + tick) when
     it is said."""
-    images, titles, cues = [], [], []
+    images, titles = [], []
     x0, y0, x1, y1 = kit.lay.stage
     rows = []
     for r in (data.get("rows") or [])[:4]:
@@ -815,7 +831,7 @@ def stage_list(sid: str, data: dict[str, Any], start: int, end: int, kit: Kit) -
                              entrance={"preset": "slide_up", "durationUs": 350_000}))
         y += 0.07
     if not rows:
-        return images, titles, cues
+        return images, titles, []
     width_px = round((x1 - x0) * w)
     step = 0.072 if kit.lay.portrait else 0.12
     times = _when({"rows": rows}, "rows", start, end, len(rows), start + 600_000)
@@ -842,14 +858,13 @@ def stage_list(sid: str, data: dict[str, Any], start: int, end: int, kit: Kit) -
         lit = row_png(i, text, tag, True, kit.th, width_px, kit.workdir, kit.unit)
         images.append(_image(f"sg-row-{sid}-{i}", kit.still(f"stage-row-{_key(str(lit))}", lit), at, end,
                              (x0 + x1) / 2, top + (i * step_px + row_h / 2) / h, rw, "fade", 220_000))
-        cues.append((at, "click", 0.4))
-    return images, titles, cues
+    return images, titles, []
 
 
 def stage_quote(sid: str, data: dict[str, Any], start: int, end: int, kit: Kit) -> Built:
     """A dark kicker pill, a paper card (a book page, a report) and the quoted words landing in red on it; the
     speaker's cut-out leans in from the bottom right."""
-    images, titles, cues = [], [], []
+    images, titles = [], []
     x0, y0, x1, y1 = kit.lay.stage
     w, h = kit.lay.canvas
     cx = (x0 + x1) / 2
@@ -868,7 +883,6 @@ def stage_quote(sid: str, data: dict[str, Any], start: int, end: int, kit: Kit) 
     pw, ph = _png_h(png)
     images.append(_image(f"sg-paper-{sid}", kit.still(f"stage-paper-{_key(header, source, card_w)}", png), start + 150_000,
                          end, cx, y + ph / h / 2, pw / w, "slide_up", 450_000))
-    cues.append((start + 150_000, "click", 0.35))
     if quote:
         at = _when({"q": [{"at": data.get("quote_at")}]}, "q", start, end, 1, start + 900_000)[0]
         size = 44.0
@@ -881,7 +895,6 @@ def stage_quote(sid: str, data: dict[str, Any], start: int, end: int, kit: Kit) 
             titles.append(_title(f"sg-q{k}-{sid}", line, at + 250_000 * k, end, cx, qy + (k + 0.5) * size / 720, size,
                                  DISPLAY, HOT, alignment="left", wrapWidth=round(card_w - 56 / kit.width_720, 4),
                                  entrance={"preset": "pop", "durationUs": 220_000}))
-        cues.append((at, "pop", 0.35))
     slot = str(data.get("photo") or "")
     cut = kit.cutout_file(slot) if slot else None
     if cut:
@@ -894,7 +907,7 @@ def stage_quote(sid: str, data: dict[str, Any], start: int, end: int, kit: Kit) 
         at = min(end - 600_000, start + 1_200_000)
         images.append(_image(f"sg-cut-{sid}", kit.still(f"stage-cut-{slot}", png), at, end, x1 - cw / 2,
                              min(1.0, y1 + 0.08) - ch / 2, cw, "slide_up", 450_000))
-    return images, titles, cues
+    return images, titles, []
 
 
 def _wrap_lines(text: str, size: float, width_720: float) -> list[str]:
@@ -906,7 +919,7 @@ def _wrap_lines(text: str, size: float, width_720: float) -> list[str]:
 def stage_text(sid: str, data: dict[str, Any], start: int, end: int, kit: Kit) -> Built:
     """A question or claim: a small kicker, the line in white Anton with the payoff in the accent, an optional
     photo card under it with a pill."""
-    images, titles, cues = [], [], []
+    images, titles = [], []
     x0, y0, x1, y1 = kit.lay.stage
     cx = (x0 + x1) / 2
     kicker, text, high, pill = (_clean(data.get(k), n) for k, n in (("kicker", 24), ("text", 60), ("highlight", 24), ("pill", 26)))
@@ -916,8 +929,10 @@ def stage_text(sid: str, data: dict[str, Any], start: int, end: int, kit: Kit) -
                              entrance={"preset": "fade", "durationUs": 250_000}))
         y += 0.045
     span = (x1 - x0) * kit.width_720
+    slot = str(data.get("photo") or "")
+    path = kit.photo_file(slot) if slot else None
     if text:
-        size = 52.0
+        size = 52.0 if path else 66.0  # no photo coming: the words carry the stage
         while size > 26 and len(_wrap_lines(text, size, span * 0.92)) > 2:
             size -= 2
         # One title per line: the stack's spacing is then ours, not the font's (Anton's line gap is huge).
@@ -928,42 +943,100 @@ def stage_text(sid: str, data: dict[str, Any], start: int, end: int, kit: Kit) -
                                  entrance={"preset": "slide_up", "durationUs": 380_000}))
             y += size / 720 * 0.5
         y += 0.006
-        cues.append((start + 100_000, "pop", 0.3))
     if high:
-        size = _fit(high, 72.0, DISPLAY, span)
+        size = _fit(high, 72.0 if path else 96.0, DISPLAY, span)
         y += size / 720 * 0.55
         titles.append(_title(f"sg-hl-{sid}", high, start + 450_000, end, cx, y, size, DISPLAY, kit.th["accent"],
                              entrance={"preset": "pop", "durationUs": 280_000}))
         y += size / 720 * 0.55
-        cues.append((start + 450_000, "pop", 0.35))
-    slot = str(data.get("photo") or "")
-    path = kit.photo_file(slot) if slot else None
     w, h = kit.lay.canvas
     if path:
         room = y1 - y - (0.07 if pill else 0.02)
         width = min(0.6 if kit.lay.portrait else 0.3, room * h * 1.3 / w * 0.85)
-        if width > 0.3:  # a thumbnail reads as a mistake: no photo rather than a tiny one
+        if width > 0.33 * (x1 - x0):  # a thumbnail reads as a mistake (relative to the stage: 16:9 stages are narrow)
             png = card_png(path, "", "", "", kit.th, round(width * w), kit.workdir, 1.3, kit.unit)
             ph = _height(png, _png_h(png)[0] / w, kit.lay.canvas)
             at = min(end - 600_000, start + 700_000)
             images.append(_image(f"sg-ph-{sid}", kit.still(f"stage-photo-{_key(str(path), width)}", png), at, end, cx,
                                  y + ph / 2, _png_h(png)[0] / w, "slide_up", 450_000))
-            cues.append((at, "click", 0.3))
             y += ph
     if pill:
         at = min(end - 500_000, start + 1_500_000)
         titles.append(_pill(f"sg-pill-{sid}", pill, at, end, cx, min(y1, y + 0.02)))
-        cues.append((at, "click", 0.35))
-    return images, titles, cues
+    return images, titles, []
 
 
 BUILDERS = {"stage-title": stage_title, "stage-photos": stage_photos, "stage-number": stage_number,
             "stage-list": stage_list, "stage-quote": stage_quote, "stage-text": stage_text}
 
 
+def stage_warnings(scenes: list) -> list[str]:
+    """Cheap checks for exports even when visual review is switched off."""
+    issues = []
+    previous = None
+    for i, scene in enumerate(scenes):
+        d = scene.data
+        if i == 0 and scene.template == "stage-title" and not any(d.get(k) for k in ("pill", "stamp", "sub")):
+            heading = " ".join(str(d.get(k) or "") for k in ("title", "highlight")).strip()
+            if heading and "?" not in heading and len(heading.split()) <= 2:
+                issues.append(f"{scene.id}: short opening nameplate. Check that the stakes are clear.")
+        if scene.template in {"stage-title", "stage-text", "stage-story", "stage-number"}:
+            lines = [_clean(d.get(k), 80).casefold() for k in
+                     ("title", "highlight", "text", "kicker", "sub", "pill", "stamp", "label", "value") if d.get(k)]
+            if len(set(lines)) < len(lines):
+                issues.append(f"{scene.id}: repeated wording in the same graphic")
+            current = (scene.template, lines, d.get("photo"))
+            if lines and current == previous:
+                issues.append(f"{scene.id}: repeats the preceding graphic")
+            previous = current
+        else:
+            previous = None
+    return issues
+
+
 def build(template: str, sid: str, data: dict[str, Any], start: int, end: int, kit: Kit) -> Built:
     kit.workdir.mkdir(parents=True, exist_ok=True)
-    return BUILDERS[template](sid, data, start, end, kit)
+    if template in {"stage-duel", "stage-story"}:
+        from .editorial import duel, story
+        return (duel if template == "stage-duel" else story)(sid, data, start, end, kit)
+    images, titles, _ = BUILDERS[template](sid, data, start, end, kit)
+    if not images:
+        center_text(titles, kit)
+        if template == "stage-number":
+            from .editorial import score_tile
+            for title in titles:
+                if title["id"].startswith("sg-val-") and title["text"].isdigit() and len(title["text"]) <= 2:
+                    images.append(score_tile(kit, sid, title, end))
+    # Use actual rendered events. A missing photo or a plain line of copy should be silent.
+    cues = []
+    for t in titles:
+        if t["id"].startswith("sg-stamp-"):
+            cues.append((t["startUs"], "impact", .29))
+        elif t["id"].startswith("sg-val-"):
+            settle = t["entrance"]["durationUs"] if "counter" in t else 0
+            if t["startUs"] + settle < end:
+                cues.append((t["startUs"] + settle, "score_flip", .32))
+    if images and not cues:
+        first = images[0]
+        if first["id"].startswith(("sg-cut-", "sg-ph-")):
+            cues.append((first["startUs"], "shutter", .19))
+        elif first["id"].startswith("sg-paper-"):
+            cues.append((first["startUs"], "page_turn", .24))
+    return images, titles, cues
+
+
+def center_text(titles: list[dict[str, Any]], kit: Kit) -> None:
+    """A moment with no picture (its photo missing or too small) would sit at the top of the stage and leave the
+    lower half bare (the review flagged five such moments on 2026-11-23): move its text block to the middle."""
+    if not titles:
+        return
+    x0, y0, x1, y1 = kit.lay.stage
+    top = min(t["y"] - t["size"] * 0.6 / 720 for t in titles)
+    bottom = max(t["y"] + t["size"] * 0.6 / 720 for t in titles)
+    shift = ((y0 + y1) / 2 - (top + bottom) / 2)
+    if shift > 0.01:
+        for t in titles:
+            t["y"] = round(t["y"] + shift, 4)
 
 
 def composite(gfx: Path, source: Path, start_s: float, seconds: float, face: tuple[float, float, float, float] | None,

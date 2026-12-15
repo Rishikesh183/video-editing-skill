@@ -26,6 +26,9 @@ def system_prompt(style: str = "") -> str:
     style_file = config.PLANNER_DIR / "styles" / f"{style}.md"
     if style and style_file.is_file():
         system += "\n\nEditing style for this video (follow it unless the creator's preferences say otherwise):\n"
+        from .halfscreen import EDITIONS
+        if style in EDITIONS:
+            system += (style_file.parent / "half-screen.md").read_text(encoding="utf-8") + "\n\n"
         system += style_file.read_text(encoding="utf-8")
     if lessons.exists():
         system += "\n\n" + lessons.read_text(encoding="utf-8")
@@ -54,10 +57,19 @@ Keep every photo slot name exactly as it is unless that photo is reported wrong:
 the creator already picked and makes them pick it again."""
 
 
+PACES = {
+    "auto": "",
+    "measured": "Hold one composition across a thought, usually 5–8 s. Build the evidence inside it. Leave the last result readable for 1.5 s where speech allows.",
+    "quick": "Aim for 2.5–4 s per simple idea. Cut on changes of subject, using timed reveals inside longer comparisons. Keep at least a second to read the payoff.",
+}
+
+
 def build_input(job: Job, notes: str = "", current: Plan | None = None) -> str:
     parts = [f"Video duration: {job.video.duration_us / 1e6:.1f}s.", "Captions:", to_srt(job.captions)]
     if job.script.strip():
         parts += ["Creator's script (Telugu-English):", job.script.strip()]
+    if PACES[job.pace]:
+        parts.append("Requested graphic pacing (keep the speech intact): " + PACES[job.pace])
     if notes.strip():
         parts.append("Creator's notes for this plan: " + notes.strip())
     if current is not None and current.scenes:
@@ -81,7 +93,7 @@ def run_claude(prompt_input: str, style: str = "") -> dict[str, Any]:
     # Run outside the project tree so no CLAUDE.md or project settings are loaded into the call.
     with tempfile.TemporaryDirectory(prefix="hf-plan-") as cwd:
         (Path(cwd) / "system.md").write_text(system, encoding="utf-8")
-        proc = subprocess.run(cmd, input=prompt_input, capture_output=True, text=True, encoding="utf-8", cwd=cwd, timeout=1500)
+        proc = config.run_claude_cli(cmd, input=prompt_input, capture_output=True, text=True, encoding="utf-8", cwd=cwd, timeout=1500)
     if proc.returncode != 0:
         raise PlannerError(f"claude exited {proc.returncode}: {(proc.stderr or proc.stdout)[-800:]}")
     try:
@@ -194,6 +206,12 @@ def plan_job(job: Job, notes: str = "", fresh: bool = False, provider: str = "",
         cache.parent.mkdir(parents=True, exist_ok=True)
         cache.write_text(json.dumps(result), encoding="utf-8")
     plan = parse_plan(result)
+    from .halfscreen import EDITIONS, TEMPLATES
+    if job.style in EDITIONS:
+        plan.theme = EDITIONS[job.style]
+    for scene in plan.scenes:
+        if scene.template in TEMPLATES:
+            scene.mode = "overlay"
     plan.scenes = [s for s in plan.scenes if s.template in _known_templates()]  # e.g. a model inventing "face" scenes
     return normalize(plan, job.video.duration_us / 1e6)
 

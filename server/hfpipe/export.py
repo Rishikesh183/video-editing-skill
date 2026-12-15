@@ -6,6 +6,7 @@ every cut keeps lip-sync. Overlay scenes become images[]/titles[] above the main
 """
 
 import json
+import re
 import subprocess
 import zipfile
 from pathlib import Path
@@ -426,6 +427,9 @@ def _caption_chunks(text: str, start: int, end: int, per: int,
             runs.append([word])
     if len(runs) > 1 and len(runs[-1]) == 1 and (fits is None or fits(runs[-2] + runs[-1])):  # never leave one word alone
         runs[-2].append(runs.pop()[0])
+    for i in range(len(runs)-1, 0, -1):
+        if len(runs[i]) == 1 and len(runs[i-1]) >= 3 and (not fits or fits(runs[i-1][-1:] + runs[i])):
+            runs[i].insert(0, runs[i-1].pop())
     total = sum(len(w) + 1 for w in words)
     out, at = [], start
     for run in runs:
@@ -446,6 +450,26 @@ def caption_style(portrait: bool | None) -> dict[str, Any]:
     return style
 
 
+_TEAM = re.compile(r"\b(?:CSK|MI|RR|RCB|KKR|SRH|PBKS|GT|LSG|DC)\b")
+_FIGURE = re.compile(r"\d+(?:[./:]\d+)*")
+
+
+def _edited_captions(job: Job):
+    """Apply the planner's English copy only to the export. Preserve the SRT for revisions."""
+    edits = {}
+    for edit in job.plan.caption_edits if job.plan else []:
+        if not 1 <= edit.cue <= len(job.captions):
+            continue
+        original = job.captions[edit.cue-1].text
+        text = " ".join(edit.text.split())
+        if (text and len(text) <= max(48, 2*len(original))
+                and _FIGURE.findall(original) == _FIGURE.findall(text)
+                and set(_TEAM.findall(original)) <= set(_TEAM.findall(text.upper()))):
+            edits[edit.cue] = text
+    return [cue.model_copy(update={"text": edits[i]}) if i in edits else cue
+            for i, cue in enumerate(job.captions, 1)]
+
+
 def _caption_titles(job: Job, project_len: int, quiet: list[tuple[int, int]] = (),
                     limit: int = MAX_CAPTION_TITLES, portrait: bool | None = None,
                     style: dict[str, Any] | None = None, max_lines: int = 2) -> list[dict[str, Any]]:
@@ -455,8 +479,9 @@ def _caption_titles(job: Job, project_len: int, quiet: list[tuple[int, int]] = (
     Captions step aside while big text is on screen (quiet spans) so the viewer never reads two things.
     """
     budget = min(limit, MAX_CAPTION_TITLES)
-    words = sum(len(c.text.split()) for c in job.captions)
-    per = max(CAPTION_WORDS if style is None else 7, -(-words // max(1, budget)))  # longer runs only when the title limit needs it
+    captions = _edited_captions(job)
+    words = sum(len(c.text.split()) for c in captions)
+    per = max(CAPTION_WORDS, -(-words // max(1, budget)))
     style = style or caption_style(portrait)
     shape = True if portrait is None else portrait
 
@@ -465,7 +490,7 @@ def _caption_titles(job: Job, project_len: int, quiet: list[tuple[int, int]] = (
                              span=style["wrapWidth"] - 0.04) <= max_lines
 
     titles = []
-    for i, cue in enumerate(job.captions):
+    for i, cue in enumerate(captions):
         if len(titles) >= budget:
             break
         start, end = us(cue.start), min(us(cue.end), project_len)
@@ -479,11 +504,34 @@ def _caption_titles(job: Job, project_len: int, quiet: list[tuple[int, int]] = (
                 start = b
         if end - start < MIN_CLIP_US or not cue.text.strip():
             continue
-        for k, (text, a, b) in enumerate(_caption_chunks(cue.text.strip()[:1000], start, end, per, fits)):
+        runs = _caption_chunks(cue.text.strip()[:1000], start, end, per, fits)
+        # Translations can move a number across the sentence. Nudge the caption containing it
+        # toward the original speech, keeping every surrounding line readable.
+        raw = job.captions[i].text.split()
+        if cue.text != job.captions[i].text and len(raw) >= 6 and len(runs) > 1:
+            for j in range(1, len(runs)):
+                body, at, stop = runs[j]
+                figures = _FIGURE.findall(body)
+                if not figures:
+                    continue
+                hits = [n for n, word in enumerate(raw) if figures[0] in _FIGURE.findall(word)]
+                if len(hits) != 1:
+                    continue
+                prev, left, _ = runs[j-1]
+                target = start + round((end-start)*hits[0]/len(raw))
+                if target < at:
+                    at = max(left+round(.65*(at-left)), target)
+                    runs[j-1], runs[j] = (prev, left, at), (body, at, stop)
+        for k, (text, a, b) in enumerate(runs):
             if len(titles) >= budget or b - a < MIN_CLIP_US:
                 continue
+            timing = {}
+            if style.get("wordStyle", {}).get("pattern") == "karaoke":
+                # Translated subtitles only have phrase times. Avoid racing through short words.
+                weights = [max(3, min(9, len(word)+1)) for word in text.split()]
+                timing["wordStartsUs"] = [round((b-a)*sum(weights[:j])/sum(weights)) for j in range(len(weights))]
             titles.append({
-                "id": f"cap-{i}-{k}", "text": text, "startUs": a, "endUs": b, **style,
+                "id": f"cap-{i}-{k}", "text": text, "startUs": a, "endUs": b, **style, **timing,
                 "entrance": {"preset": "pop", "durationUs": max(50_000, min(120_000, (b - a) // 4))},
                 "captionGroupId": "ai-captions",
             })
@@ -612,13 +660,14 @@ def build(job: Job, ratio: Ratio) -> tuple[dict[str, Any], list[dict[str, Any]],
     beats = sorted(us(c.start) for c in job.captions)
     cut_points = [us(t) for t in job.cut_points]
     # Half-screen: the creator stays in a window (or circle) at the top for the whole video, the stage below.
-    half = job.style == halfscreen.STYLE
+    half = job.style == halfscreen.STYLE or job.style in halfscreen.EDITIONS
     lay = halfscreen.layout((w, h), aspect)
-    theme_name = (job.plan.theme or halfscreen.DEFAULT_THEME) if half else ""
+    theme_name = halfscreen.EDITIONS.get(job.style, job.plan.theme or halfscreen.DEFAULT_THEME) if half else ""
     kit = halfscreen.Kit(lay, halfscreen.theme(theme_name), jdir / "exports" / ORIENT[ratio] / "stage", add_still,
                          lambda slot: photo_file(job, slot) if slot else None, cutout_png)
     if half:
         approved = halfscreen.hold_until_next([halfscreen.adapt(s) for s in approved])
+        warnings.extend(halfscreen.stage_warnings(approved))
         face(0, total)  # loads the tracking
         seen = [b for _, b in (faces or [])]
         home = tuple(sorted(b[k] for b in seen)[len(seen) // 2] for k in range(4)) if seen else None
@@ -806,7 +855,7 @@ def build(job: Job, ratio: Ratio) -> tuple[dict[str, Any], list[dict[str, Any]],
     if len(images) > room:  # decorations go first
         extra = len(images) - room
         # decorations first, then the half-screen extras (empty slots, dim rows, stamps)
-        order = ("dc-", "sg-slots-", "sg-dim-", "sg-stamp-")
+        order = ("dc-", "sg-slots-", "sg-dim-", "sg-stamp-", "sg-tile-", "sg-runs")
         spare = sorted((i["id"] for i in images if i["id"].startswith(order)),
                        key=lambda d: (next(n for n, p in enumerate(order) if d.startswith(p)), d))
         drop = set(spare[:extra])

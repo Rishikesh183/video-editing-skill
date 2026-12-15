@@ -1,5 +1,17 @@
 # Cricket motion graphics for CutAgent (HyperFrames + Claude Code)
 
+## News posts and thumbnails in CutAgent 0.38.0
+
+The nine news layouts include separate treatments for breaking news, statements, official announcements and unconfirmed reports. Designs accept `variant` values `classic` and `alternate`. Missing values default to `classic`. The planner alternates a repeated layout within the last six plans on this PC. The server stores only layout, variant and theme in `press-history.json` under the data directory.
+
+Restart the server after active jobs finish. **News post** uses the existing server token, Claude CLI login and SEO model. Paste the story or a public X post link. X imports text only via its public syndication endpoint. Paste the story directly if unavailable. A squad can include up to 24 names. Add names from attached team sheets manually.
+
+- `POST /press/plan` takes form field `story` and returns an editable design. The planner reads the news text. Photos stay out of the planner prompt.
+- `POST /press/render` takes form field `design` as JSON, optional `photo` and optional `job_id` for that job's cover picture. It returns a base64 JPEG. Proofs are stateless. Manual proofing and layout changes spend no planner calls.
+- SEO writes `thumbnail-landscape.jpg` and `thumbnail-portrait.jpg` in the job directory. The authenticated routes are `GET /jobs/{id}/thumbnail/landscape` and `GET /jobs/{id}/thumbnail/portrait`. Rewrite old upload copy once to add the covers. Thumbnail errors leave the upload text available.
+
+## Video editing
+
 Your PC is the brain, your phone is the remote. In the CutAgent editor, **AI graphics** sends the talking
 video and its captions to this server. Claude Code (your Pro plan) plans graphic scenes using only numbers
 you said. You review them on the phone and add player photos. HyperFrames renders the scenes from

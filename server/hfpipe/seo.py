@@ -10,14 +10,15 @@ import threading
 from pathlib import Path
 from typing import Any
 
-from . import config, store
+from . import config, press, store
 from .models import Job
 
 SCHEMA: dict[str, Any] = {
     "type": "object",
     "additionalProperties": False,
-    "required": ["youtube", "instagram"],
+    "required": ["youtube", "instagram", "thumbnail"],
     "properties": {
+        "thumbnail": press.schema(cover=True),
         "youtube": {
             "type": "object",
             "additionalProperties": False,
@@ -68,6 +69,10 @@ def _inputs(job: Job, notes: str) -> str:
     parts = [f"Video: {seconds:.0f} s, {shape}, {'voice-over explainer' if job.mode == 'voice' else 'talking head'}."]
     if job.plan and job.plan.story.strip():
         parts += ["Editor's notes on the story:", job.plan.story.strip()]
+    if job.plan:
+        parts += ["Motion palette and photo slots:", job.plan.theme,
+                  "\n".join(f"{a.slot} ({'available' if a.file else 'requested'}): {a.description}"
+                            for a in job.plan.assets_needed)]
     if job.script.strip():
         parts += ["Creator's script:", job.script.strip()]
     parts += ["Captions (seconds, what he says):",
@@ -85,7 +90,16 @@ def write(job_id: str, notes: str = "") -> dict[str, Any]:
     system = (config.PLANNER_DIR / "seo.md").read_text(encoding="utf-8")
     answer = ask_claude(job_id, "seo", system, _inputs(job, notes), SCHEMA, model=config.SEO_MODEL, effort=config.SEO_EFFORT)
     out = clean(answer)
-    path(job_id).write_text(json.dumps(out, ensure_ascii=False, indent=2), encoding="utf-8")
+    try:
+        source = "\n".join([job.script, *(c.text for c in job.captions)])
+        out["thumbnail"] = press.thumbnail(job, answer.get("thumbnail") or {}, out["youtube"]["title"], source)
+    except Exception:
+        import logging
+        logging.getLogger("hfpipe").exception("Thumbnail for %s failed", job_id)
+        out["thumbnail_error"] = "Cover failed. Try a shorter headline in Rewrite."
+    tmp = path(job_id).with_suffix(".tmp")
+    tmp.write_text(json.dumps(out, ensure_ascii=False, indent=2), encoding="utf-8")
+    tmp.replace(path(job_id))
     text_path(job_id).write_text(as_text(out), encoding="utf-8")
     return out
 

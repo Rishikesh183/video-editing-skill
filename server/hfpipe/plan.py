@@ -58,7 +58,7 @@ def normalize(plan: Plan, duration: float) -> Plan:
     assets = [a.model_copy(update={"slot": slug(a.slot)}) for a in plan.assets_needed]
     split_cutouts(used)
     limit_reuse(used)
-    return Plan(story=plan.story, theme=plan.theme, scenes=used, assets_needed=photo_requests(used, assets))
+    return plan.model_copy(update={"scenes": used, "assets_needed": photo_requests(used, assets)})
 
 
 _SINGLE = ("photo", "bg_photo", "logo")
@@ -260,7 +260,57 @@ def align_to_mentions(plan: Plan, captions: list[Cue], before: float = 4.0, afte
                     scenes[over_i] = over.model_copy(update={"start": full.end})
         scenes[i] = full
     scenes = [s for s in scenes if s.end - s.start >= 0.5]
+    for i, scene in enumerate(scenes):
+        if scene.template in ("stage-duel", "stage-story", "stage-title", "qa-choice"):
+            scenes[i] = scene = scene.model_copy(deep=True)
+            _align_reveals(scene, captions)
     return close_board_gaps(plan.model_copy(update={"scenes": scenes}))
+
+
+def _align_reveals(scene: Scene, captions: list[Cue]) -> None:
+    """Anchor only unambiguous caption hits during planning. Manual changes survive later renders."""
+    def tokens(text):
+        return re.findall(r"\d+(?:[./:]\d+)*|[^\W\d_]+|%", str(text).casefold())
+
+    # A caption can precede its snapped scene boundary by half a frame.
+    nearby = [(c, tokens(c.text)) for c in captions if scene.start - .5/FPS <= c.start < scene.end]
+
+    def anchor(item, field, key, *, verdict=False):
+        value = item.get(field)
+        if value is None:
+            return
+        words = tokens(value)
+        if not words or (not verdict and len(words) == 1 and not any(ch.isdigit() for ch in words[0])):
+            return
+        matches = [(c, i, len(line)) for c, line in nearby for i in range(len(line))
+                   if line[i:i+len(words)] == words]
+        if len(matches) != 1:
+            return
+        hit, index, count = matches[0]
+        if verdict and ("?" in hit.text or "or" in tokens(hit.text)):
+            return  # the presenter may still be asking the question
+        target = max(scene.start, hit.start)
+        score = scene.template == "stage-duel" and len(words) == 1 and words[0][0].isdigit()
+        if score and count >= 6:
+            target = max(target, hit.start + (hit.end-hit.start)*index/count)
+        try:
+            proposed = float(item.get(key))
+            if hit.start <= proposed < hit.end and (not score or count < 6 or abs(proposed-target) < .85):
+                return  # preserve a finer word time inside the correct caption
+        except (TypeError, ValueError, OverflowError):
+            pass
+        item[key] = round(target, 3)
+
+    if scene.template == "stage-story":
+        anchor(scene.data, "highlight", "reveal_at")
+    elif scene.template == "stage-title":
+        anchor(scene.data, "stamp", "stamp_at", verdict=True)
+    elif scene.template == "qa-choice":
+        anchor(scene.data, "verdict", "verdict_at", verdict=True)
+    elif isinstance(scene.data.get("cards"), list):
+        for card in scene.data["cards"]:
+            if isinstance(card, dict):
+                anchor(card, "value", "at")
 
 
 def close_board_gaps(plan: Plan, gap: float = 3.0) -> Plan:
