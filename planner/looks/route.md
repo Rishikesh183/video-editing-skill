@@ -1,0 +1,1 @@
+Route • Show a schematic journey only for two named places and a supported order. First name the origin, then the destination, with dates or events as values. No inferred borders, distances, pins, coordinates or travel between teams. For real geography use supplied proof.

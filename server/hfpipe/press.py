@@ -34,6 +34,7 @@ class Design(BaseModel):
     y: float = Field(default=.32, ge=0, le=1)
     zoom: float = Field(default=1, ge=1, le=3)
     tone: Literal["natural", "mono", "punch"] = "natural"
+    version: str = ""  # Returned by the phone with edits, even after replacing/removing a cover photo.
 
 
 def schema(cover=False):
@@ -42,6 +43,8 @@ def schema(cover=False):
     fields["layout"] = {"type": "string", "enum": ["news", "split", "stat"] if cover else list(LAYOUTS)}
     if cover:
         fields["slot"] = {"type": "string"}
+        fields["support_slots"] = {"type":"array", "items":{"type":"string"}, "maxItems":2}
+        fields["scope"] = {"type":"string", "enum":["roundup","comparison","feature","figure"]}
     else:
         fields["names"] = {"type": "array", "items": {"type": "string"}}
     return {"type": "object", "additionalProperties": False, "required": list(fields), "properties": fields}
@@ -243,7 +246,7 @@ def _plate(theme: str, size: tuple[int, int]):
     return hs.backdrop(theme, size).convert("RGB")
 
 
-def render(spec: Design, photo=None) -> bytes:
+def render(spec: Design, photo=None, support=()) -> bytes:
     w, h = SIZES[spec.ratio]
     wide = w > h
     pad = round(.055*w)
@@ -263,7 +266,12 @@ def render(spec: Design, photo=None) -> bytes:
     desk = (spec.layout in {"breaking", "statement", "announcement", "report", "stat"}
             or (spec.layout == "squad" and not spec.names)
             or (spec.variant == "alternate" and spec.layout != "squad"))
-    if desk:
+    is_cover = spec.version.startswith("cover1-") and spec.layout in ("news","split","stat")
+    if is_cover:
+        from .covers import compose
+        compose(canvas, spec, [p for p in (photo,*support) if p is not None])
+        desk = True  # The cover composer places its own credit.
+    elif desk:
         from .press_art import compose
         compose(canvas, spec, photo)
     elif spec.layout == "squad" and spec.names:
@@ -343,6 +351,9 @@ def render(spec: Design, photo=None) -> bytes:
     f = hs._font("montserrat_black", round(u*.027))
     tw = f.getlength(mark)
     y = round(.047*h)
+    if is_cover and h/w > 1.5 and not spec.credit:
+        pad = round((w-tw-.032*u)/2)
+        y = round(.914*h)
     d.rectangle((pad,y,pad+tw+.032*u,y+.048*u),INK)
     d.rectangle((pad,y,pad+.006*u,y+.048*u),accent)
     d.text((pad+.019*u,y+.024*u),mark,font=f,anchor="lm",fill=WHITE)
@@ -369,11 +380,29 @@ def job_photo(job, slot):
     return None
 
 
-def thumbnail(job, raw, title, source):
+def cover_photos(job, metadata):
+    """Use only approved slots from this job, including files retained after a revision."""
+    from .render import photo_file
+    allowed = {a.slot for a in job.plan.assets_needed} if job.plan else set()
+    photos = {}
+    paths = set()
+    for slot in [metadata.get("slot"), *(metadata.get("support_slots") or [])[:2]]:
+        if not isinstance(slot,str) or slot not in allowed:
+            continue
+        path = photo_file(job,slot,False)
+        if path and path not in paths:
+            try:
+                photos[slot] = open_photo(path)
+                paths.add(path)
+            except (ValueError,OSError):
+                continue
+    return photos
+
+
+def thumbnail(job, raw, title, source, notes=""):
     """Stage each file before publishing. The SEO response points only to completed covers."""
-    slot = raw.get("slot", "")
-    if not job.plan or not any(slot == a.slot for a in job.plan.assets_needed):
-        slot = ""
+    from .covers import direct
+    raw = direct(job,raw,source,notes)
     try:
         spec = from_ai(raw, source, cover=True)
     except (ValueError, TypeError):
@@ -382,15 +411,16 @@ def thumbnail(job, raw, title, source):
     if job.plan and job.plan.theme in hs.THEMES:
         spec.theme = job.plan.theme
     spec.ratio = "9:16" if job.ratios[:1] == ["9:16"] else "16:9"
-    try:
-        photo = job_photo(job, slot)
-    except (ValueError, OSError):
-        photo, slot = None, ""
-    version = uuid.uuid4().hex[:12]
+    photos = cover_photos(job,raw)
+    slots = list(photos)
+    photo = photos[slots[0]] if slots else None
+    support = list(photos.values())[1:]
+    spec.version = ("cover1-" if raw.get("scope") else "") + uuid.uuid4().hex[:12]
     for ratio, name in (("16:9","landscape"), ("9:16","portrait")):
-        data = render(spec.model_copy(update={"ratio": ratio}), photo)
+        data = render(spec.model_copy(update={"ratio": ratio}), photo, support)
         path = store.job_dir(job.id) / f"thumbnail-{name}.jpg"
         tmp = path.with_suffix(".tmp")
         tmp.write_bytes(data)
         tmp.replace(path)
-    return {**spec.model_dump(), "slot": slot, "hasPhoto": photo is not None, "version": version}
+    return {**spec.model_dump(), "slot": slots[0] if slots else "", "support_slots":slots[1:],
+            "scope":raw.get("scope",""), "hasPhoto": photo is not None}

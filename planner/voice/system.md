@@ -22,12 +22,23 @@ Split the whole video into beats:
 Two kinds of beat:
 - "story": an animated scene written for this beat. Ideal for hooks, problems, comparisons, numbers,
   diagrams, pipelines, lists and end cards.
-- "screen": exactly one screenshot or still in "images", with the camera pushing in on the part being discussed,
-  plus a highlight ring and short callouts. Two screens means two beats. Use it when the creator is walking through something real: an
+- "screen": exactly one screenshot or still in "images", with a fixed readable crop and an optional ring or label.
+  Two screens means two beats. Use it when the creator is walking through something real: an
   app, a website, a document, a chart, a photo of the actual thing. A demo is usually several short screen
   beats in a row (3-8 s each, never longer), each on the detail being spoken at that moment.
 
+Keep a comparison together, including the reference value. If it spans beats, specify the same side for each
+subject throughout. One group with no individual names gets one label. No placeholder rows or invented icons.
+Keep photographs and screenshots steady. Cut at changes of thought. Name the useful visual change in each brief,
+such as a bar filling at the spoken figure, an underline, or a highlight moving to the next row. Hold the result.
+Never prescribe a push, zoom, bouncing title, camera drift or whip. No effect is needed when the image says it all.
+
 Asking for images ("assets"):
+- Start with real pictures for people, teams, events, places and products. Pair the hook or first concrete
+  subject with a recognisable shot. Change pictures when the story shifts. Specify the subject, expression,
+  framing and spoken cue in the brief and put its slot in that beat's images. A request alone never renders.
+  Use supplied slot names exactly. Keep comparisons legible beside or over the picture. Never use a generic
+  crowd to prove a claim or imply a particular player caused a decision. Respect requests for no photos.
 - Ask for what only the creator can supply: screenshots of their product, real photos, charts, logos. List
   one slot per image, snake_case. Anything drawable (icons, diagrams, counters, chips) you draw yourself, so
   do not ask for it.

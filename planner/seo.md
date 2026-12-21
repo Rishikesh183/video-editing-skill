@@ -37,9 +37,19 @@ Instagram
   about), <= 200 characters.
 
 Thumbnail
-- Also art-direct a static cover using the supplied motion layouts and theme. Pick "split" for a portrait,
-  "news" for wide action, or "stat" for a single decisive number. Use the subject in headline and the tension
-  in accent (1–3 words each, under 6 words together). For stat put the number and unit in accent. The cover
-  should complement the YouTube title. Keep detail and credit empty. Use only facts in the source.
-- Pick the best matching photo slot from the job's list or "" if none fits. Never invent a slot.
-  In photo give one short, specific request for the ideal picture. In why explain your choice in one line.
+- Read the opening question, middle sections and conclusion. Identify the promise of the WHOLE video before
+  choosing a hook. Match that promise in the YouTube title too. Ignore the next episode teaser. A price, score
+  or name in one chapter cannot stand in for a roundup. Prefer the creator's actual contrast over clickbait.
+- Choose scope "roundup" for several teams or picks, "comparison" for two sides of a question, "feature" for
+  one subject or story, "figure" ONLY when one number is the point of the entire video. Use layout "split" for
+  multiple pictures, "news" for one action shot, "stat" only for figure. Preserve opinion and uncertainty.
+- headline names the actual topic, e.g. the event and what is being judged. accent is the big hook, question
+  or contrast. Use 1–3 words each, readable in isolation. For a figure include the unit. No generic labels,
+  vague hype, hashtag or repetition. credit stays empty. detail is optional brief concrete context.
+- For a team-by-team roundup choose up to three distinct AVAILABLE team action or huddle photos in section
+  order, one per featured team. Prefer team photos over individuals in unrelated kits. For comparisons pick
+  both subjects. In detail put the corresponding short names in photo order separated by " · ". Do not suggest
+  winners or losers by assigning the two sides of an opinion to specific people. For single stories use one
+  expressive photo. Use slot for the first image, support_slots for the remaining zero to two. Never invent
+  slots. If nothing fits use "" and []. In photo request a specific missing picture if needed. In why explain
+  how the whole story and the shots fit. Use the motion palette. No image generation.

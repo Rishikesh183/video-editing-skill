@@ -102,6 +102,8 @@ def shared_fingerprint() -> str:
 def photo_file(job: Job, slot: str, fallback: bool = True) -> Path | None:
     """This job's own upload (no photo is shared between videos). A cut-out or second-photo slot nobody filled borrows the plain
     photo (x_cutout_alt2 -> x_cutout -> x) unless `fallback` is off (the app's "still needed" check)."""
+    if job.mode == "talking" and slot in job.withheld_photos:
+        return None
     found = _own_photo(job, slot)
     if found is None and fallback and (up := fallback_slot(slot)) is not None:
         return photo_file(job, up)

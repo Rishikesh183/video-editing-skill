@@ -1,0 +1,1 @@
+Process • Name the moving parts, then reveal the effect in plain language. Two linked steps work better than a summary paragraph. Keep causes distinct from correlations. Use the same label for the same actor.

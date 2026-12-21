@@ -11,6 +11,30 @@ from hfpipe.models import AssetSlot, Cue, Job, Plan, RenderResult, Scene
 needs_validator = pytest.mark.skipif(not config.VALIDATOR.exists(), reason="validator not built")
 
 
+def test_still_budget_and_reserved_stage():
+    layers = [{"id": f"photo-{i}", "sourceId": "pic"} for i in range(64)]
+    warnings = []
+    sources = [{"id": "pic", "mime": "image/png"}]
+    assert export._fit_overlays(layers, sources, 0, warnings) == layers
+    assert export._fit_overlays(layers[:63], sources, 1, warnings) == layers[:63]
+    assert not warnings
+    layers[0]["id"] = "sg-dim-0"
+    assert export._fit_overlays(layers, sources, 1, warnings) == layers[1:]
+    assert "dropped 1 " in warnings[0]
+
+
+def test_extra_slots_keep_video_and_concurrent_limits():
+    videos = [{"id": f"vid-{i}", "sourceId": "vid"} for i in range(33)]
+    stills = [{"id": f"photo-{i}", "sourceId": "pic"} for i in range(32)]
+    sources = [{"id": "pic", "mime": "image/png"}, {"id": "vid", "mime": "video/mp4"}]
+    warnings = []
+    assert export._fit_overlays(videos + stills, sources, 0, warnings) == videos[:32] + stills
+    assert "video overlays: dropped 1 " in warnings[0]
+    caption = {"startUs": 0, "endUs": 1}
+    assert export._fit_captions([caption], [(0, 1)] * 7) == [caption]
+    assert not export._fit_captions([caption], [(0, 1)] * 8)
+
+
 def _job_with_renders() -> Job:
     job_id = "exp1"
     jdir = store.job_dir(job_id)
@@ -505,16 +529,18 @@ def test_half_screen_keeps_the_creator_in_the_window_all_the_way(monkeypatch):
     project, sources, _, warnings = export.build(_half_job(), "9:16")
     clips = project["clips"]
     faces = [c for c in clips if c["id"].startswith("face-")]
-    assert faces and all(c["geometry"]["y"] < 0.35 for c in faces)  # up in the window
+    assert faces and all(c["geometry"]["y"] >= .5 for c in faces)
     assert all("transition" not in c for c in clips)  # the frame never jumps
-    stage = project["images"][0]
-    assert stage["id"] == "stage-bg" and stage["startUs"] == 0 and stage["endUs"] == sum(c["outUs"] - c["inUs"] for c in clips)
+    assert all("keys" not in c for c in faces)
+    stages = [(s["startUs"], s["endUs"]) for s in project["images"] if s["id"].startswith("stage-bg")]
+    assert stages == [(0, 4_000_000), (7_000_000, 12_000_000)]
     assert any(c["id"] == "gfx-map" for c in clips)  # the explainer is framed, not dropped
     # a full-frame headline is redrawn on the stage, never over the face
     assert not any("headline" in w for w in warnings) and not any(t["id"].startswith("tp-") for t in project["titles"])
     assert any(t["id"].startswith("sg-") and t["id"].endswith("-h") for t in project["titles"])
     caps = [t for t in project["titles"] if t.get("captionGroupId")]
-    assert caps and all(t["y"] < 0.35 and t["font"] == "montserrat_black" for t in caps)  # inside the window
+    assert caps and all(t["y"] == .5 and t["font"] == "montserrat_black" for t in caps)
+    assert all(t["y"] < .47 for t in project["titles"] if t["id"].startswith("sg-"))
     assert all(t["wordStyle"]["pattern"] == "karaoke" and t["capitalize"] for t in caps)
     assert all(len(t["wordStartsUs"]) == len(t["text"].split()) for t in caps)
     assert any(i["id"].startswith("sg-card-") for i in project["images"])
@@ -527,4 +553,4 @@ def test_half_screen_keeps_the_creator_in_the_window_all_the_way(monkeypatch):
 def test_half_screen_bundle_passes_app_validator(monkeypatch):
     monkeypatch.setattr(export.layout, "track", lambda *a, **k: [(0.5, (0.42, 0.2, 0.58, 0.5))])
     export.export_bundle(_half_job(), "9:16")
-    export.export_bundle(_half_job(540, 960), "9:16")  # vertical take: the circle
+    export.export_bundle(_half_job(540, 960), "9:16")

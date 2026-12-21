@@ -50,6 +50,8 @@ VOICE_MODEL = os.environ.get("HF_VOICE_MODEL", PLANNER_MODEL)  # plans and write
 # YouTube/Instagram title + description: a short writing job, Sonnet is plenty (well under 1% of the 5-hour limit).
 SEO_MODEL = os.environ.get("HF_SEO_MODEL", "sonnet")
 SEO_EFFORT = os.environ.get("HF_SEO_EFFORT", "medium")
+# Photo posts: Claude only fills ~15 short fields; layout is code and edits are local, so low effort is enough.
+PHOTO_EFFORT = os.environ.get("HF_PHOTO_EFFORT", "low")
 PLANNER_PROVIDER = os.environ.get("HF_PLANNER_PROVIDER", "claude")  # default when the app does not choose
 PROVIDERS = ("claude", "codex")
 CODEX_BIN = os.environ.get("HF_CODEX_BIN", "codex")
@@ -126,7 +128,7 @@ def claude_executable() -> str:
         raise RuntimeError(f"{found} is a cmd shim and claude.exe was not found next to it; set HF_CLAUDE_BIN")
     return found
 
-# Self-review after every render. Off by default: its fix round re-plans and re-renders, which looked like a loop.
+# Default for legacy Claude clients. An explicit visual_review query parameter wins.
 AUTO_REVIEW = os.environ.get("HF_AUTO_REVIEW", "0") == "1"
 # The creator keeps talking in a circle inside rendered graphic scenes (the striver look): in a free corner, or
 # beside the graphic shrunk into a card. A scene opts out with data {"presenter": false}.

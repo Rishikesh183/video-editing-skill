@@ -189,6 +189,8 @@ _GENERIC = {"team", "test", "photo", "player", "players", "celebration", "celebr
 
 def _subjects(scene: Scene) -> set[str]:
     """Name-like words a scene is about: from its photo slots and name fields."""
+    if scene.template == "stage-quiz":
+        return set()  # The photo names the answer, never the beginning of a question.
     words: set[str] = set()
     texts = [s.replace("_", " ") for s in scene_photo_slots(scene)]
     texts += [str(scene.data.get(k) or "") for k in ("caption", "left", "right", "player", "team")]
@@ -261,7 +263,7 @@ def align_to_mentions(plan: Plan, captions: list[Cue], before: float = 4.0, afte
         scenes[i] = full
     scenes = [s for s in scenes if s.end - s.start >= 0.5]
     for i, scene in enumerate(scenes):
-        if scene.template in ("stage-duel", "stage-story", "stage-title", "qa-choice"):
+        if scene.template in ("stage-duel", "stage-story", "stage-title", "qa-choice", "creator-scene", "stage-design", "creator-stack", "creator-photo"):
             scenes[i] = scene = scene.model_copy(deep=True)
             _align_reveals(scene, captions)
     return close_board_gaps(plan.model_copy(update={"scenes": scenes}))
@@ -290,7 +292,7 @@ def _align_reveals(scene: Scene, captions: list[Cue]) -> None:
         if verdict and ("?" in hit.text or "or" in tokens(hit.text)):
             return  # the presenter may still be asking the question
         target = max(scene.start, hit.start)
-        score = scene.template == "stage-duel" and len(words) == 1 and words[0][0].isdigit()
+        score = scene.template in ("stage-duel", "creator-stack", "stage-design", "creator-scene") and len(words) == 1 and words[0][0].isdigit()
         if score and count >= 6:
             target = max(target, hit.start + (hit.end-hit.start)*index/count)
         try:
@@ -301,7 +303,9 @@ def _align_reveals(scene: Scene, captions: list[Cue]) -> None:
             pass
         item[key] = round(target, 3)
 
-    if scene.template == "stage-story":
+    if scene.template in ("creator-stack","creator-photo"):
+        anchor(scene.data, "value", "at")
+    elif scene.template == "stage-story":
         anchor(scene.data, "highlight", "reveal_at")
     elif scene.template == "stage-title":
         anchor(scene.data, "stamp", "stamp_at", verdict=True)

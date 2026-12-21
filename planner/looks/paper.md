@@ -1,0 +1,1 @@
+Paper • Build the argument from evidence. Headline poses the issue, first clipping gives the source or actor, next reveals the consequence. Short, concrete nouns and verbs. A quoted claim needs attribution. For an actual tweet use proof.

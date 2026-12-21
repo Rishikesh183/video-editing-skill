@@ -11,7 +11,7 @@ from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, Request
 from fastapi.responses import FileResponse, HTMLResponse
 from pydantic import BaseModel
 
-from . import config, pipeline, planner, press, render, seo, store, usage, voice
+from . import config, photo, pipeline, planner, press, render, seo, store, usage, voice
 from .media import probe, to_png
 from .models import ORIENT, Job
 from .plan import normalize, slug
@@ -63,12 +63,13 @@ def _editable(job: Job) -> None:
 
 def view(job: Job) -> dict[str, Any]:
     out = job.model_dump()
+    out["visual_review_available"] = job.mode == "talking"
     assets = []
     if job.plan:
         for a in job.plan.assets_needed:
             # Every video gets fresh photos: nothing comes from earlier videos (the creator, 2026-11-14).
             ready = bool(a.file) or (job.mode != "voice" and render.photo_file(job, a.slot, fallback=False) is not None)
-            assets.append({**a.model_dump(), "in_library": False, "ready": ready})
+            assets.append({**a.model_dump(), "in_library": False, "ready": ready and a.slot not in job.withheld_photos})
     out["assets"] = assets
     out["missing_assets"] = [a["slot"] for a in assets if not a["ready"]]
     out["templates"] = ["story", "screen"] if job.mode == "voice" else sorted(set(render.available_templates()) | render.NATIVE_TEMPLATES)
@@ -159,7 +160,7 @@ class PlanRequest(BaseModel):
     provider: str = ""  # "claude" | "codex"; empty = the job's last choice
     revise: bool = True  # update the current plan (keep what works) instead of planning from scratch
     remember: bool = False  # also save the notes as a standing preference for all future plans
-    style: str | None = None  # switch the job's editing style ("" = house style); None keeps it
+    style: str | None = None  # switch the job's editing style ("" = Auto); None keeps it
     pace: str | None = None
 
 
@@ -244,15 +245,20 @@ def upload_asset(job_id: str, slot: str, photo: UploadFile = File(...)) -> dict[
         except Exception as e:  # noqa: BLE001
             raise HTTPException(400, f"could not read photo: {e}") from e
     entry.file = f"assets/{slot}.png"
+    job.withheld_photos.pop(slot, None)
+    if job.mode=="talking":
+        job.review=None
     return view(store.save(job))
 
 
 @app.post("/jobs/{job_id}/render")
-def start_render(job_id: str) -> dict[str, Any]:
+def start_render(job_id: str, visual_review: bool | None = None) -> dict[str, Any]:
     job = _job(job_id)
     _editable(job)
+    if job.mode == "talking" and visual_review is not None:
+        job.review = None
     job = pipeline.set_status(job, "rendering")
-    pipeline.submit(pipeline.render_and_review, job_id)
+    pipeline.submit(pipeline.render_and_review, job_id, visual_review)
     return view(job)
 
 
@@ -324,6 +330,20 @@ def plan_post(story: str = Form(..., min_length=1, max_length=6000)):
         raise HTTPException(502, "The editor could not plan this post. Try again or choose a layout manually.") from exc
 
 
+@app.post("/photo/plan")
+def plan_photo(story: str = Form(..., min_length=1, max_length=6000), fresh: bool = Form(False)):
+    """Words and numbers for the phone's photo editor. Cached per story; edits on the phone never come here."""
+    try:
+        text = press.resolve_story(story)
+        if len(text) < 8:
+            raise ValueError("Paste the story or stats in at least 8 characters.")
+        return photo.plan(text, fresh)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from None
+    except (planner.PlannerError, OSError) as exc:
+        raise HTTPException(502, "The AI could not write this post. Try again or start from the template.") from exc
+
+
 @app.post("/press/render")
 def render_post(design: str = Form(..., max_length=12000), job_id: str = Form(""),
                 photo: UploadFile | None = File(None)):
@@ -334,15 +354,23 @@ def render_post(design: str = Form(..., max_length=12000), job_id: str = Form(""
         raise HTTPException(422, "Check the text lengths and use up to 24 names.") from None
     try:
         pic = None
+        support = []
         if photo is not None:
             if (photo.size or 0) > 16*1024*1024:
                 raise ValueError("Choose a photo under 16 MB.")
             pic = press.open_photo(photo.file)
         elif job_id:
             job = _job(job_id)
-            slot = ((seo.load(job.id) or {}).get("thumbnail") or {}).get("slot")
-            pic = press.job_photo(job, slot)
-        return {"jpeg": base64.b64encode(press.render(spec, pic)).decode("ascii")}
+            cover = (seo.load(job.id) or {}).get("thumbnail") or {}
+            if spec.version.startswith("cover1-"):
+                if spec.version != cover.get("version"):
+                    raise ValueError("This cover has been rewritten. Reopen it to edit the new photos.")
+                photos = list(press.cover_photos(job,cover).values())
+                if photos:
+                    pic, *support = photos
+            else:
+                pic = press.job_photo(job, cover.get("slot"))
+        return {"jpeg": base64.b64encode(press.render(spec, pic, support)).decode("ascii")}
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from None
     except OSError:

@@ -99,28 +99,39 @@ def test_lint_accepts_a_normal_scene():
     assert voice._lint(voice.fallback_doc(beat("a", 0, 4))) == ""
 
 
-def test_camera_centres_the_point_and_hides_edges():
-    place = {"x": 0.0, "y": 0.0, "w": 1920.0, "h": 1080.0, "crop": [0.0, 0.0, 1.0, 1.0]}
-    key = voice.camera(place, 1920, 1080, 0.7, 0.6, 2.0)
-    assert voice._point(place, 1920, 1080, 0.7, 0.6, key) == pytest.approx((0.5, 0.5))
-    corner = voice.camera(place, 1920, 1080, 0.0, 0.0, 2.0)
-    assert (corner["x"], corner["y"]) == (1.0, 1.0)  # stops at the edge rather than showing past it
-
-
-def test_camera_works_in_original_image_fractions_after_a_crop():
+def test_fixed_screenshot_maps_crop_and_rejects_offscreen_ring():
     place = {"x": 0.0, "y": 0.0, "w": 1920.0, "h": 1080.0, "crop": [0.0, 0.1, 1.0, 0.9]}
-    assert voice._point(place, 1920, 1080, 0.5, 0.5, {"scale": 1.0, "x": 0.5, "y": 0.5})[1] == pytest.approx(0.5)
+    assert voice._point(place, 1920, 1080, 0.7, 0.6) == pytest.approx((0.7, .625))
+    assert voice.ring_position({"ring":{"show":True,"x":.4,"y":.01}},place,1920,1080) is None
+    assert "moves" not in voice.SCREEN_SCHEMA["properties"]
 
 
-def test_keys_always_cover_the_clip():
-    place = {"x": 0.0, "y": 0.0, "w": 1920.0, "h": 1080.0, "crop": [0.0, 0.0, 1.0, 1.0]}
-    keys = voice.screen_keys({"moves": [{"at": 2, "x": 0.5, "y": 0.5, "zoom": 9}]}, place, 1920, 1080, 5_000_000)
-    assert keys[0]["timeUs"] == 0 and keys[-1]["timeUs"] == 5_000_000
-    assert keys[1]["scale"] == voice.MAX_ZOOM
+def test_voice_motion_is_driven_by_information():
+    for js in ('KIT.push(tl,"img",0,4)', 'tl.to("img",{scale:1.3})', 'tl.from("h1",{ease:"back.out"})',
+               'tl.to("img",{repeat:-1,x:2})'):
+        assert voice._lint({"js":js})
+    doc={"js":'KIT.mark(tl,"#score",1); tl.from(".bar",{scaleX:0},2);'}
+    assert not voice._lint(doc)
+    assert 'tl.to("#scene"' not in voice.scene_page(doc,"ocean","9:16",4)
+    assert 'tl.to("#scene"' in voice.scene_page(doc,"ocean","9:16",4,last=True)
+    for look in ["",*voice.LOOKS]:
+        prompt=voice.author_system(look)
+        assert "KIT.push" not in prompt and "KIT.pop" not in prompt
+        assert "KIT.mark" in prompt
 
 
 def test_callouts_lose_symbols_the_font_cannot_draw():
     assert voice.clean_callout("ONE CLICK → THE FRAME") == "ONE CLICK THE FRAME"
+
+
+def test_story_review_shortlists_an_empty_interval(tmp_path):
+    clip = tmp_path / "gap.mp4"
+    subprocess.run([config.tool("ffmpeg"), "-v", "error", "-y", "-f", "lavfi", "-i",
+                    "testsrc2=s=320x180:r=30:d=5", "-vf", "drawbox=c=black:t=fill:enable='between(t,1,2)'",
+                    "-c:v", "libx264", str(clip)], check=True)
+    samples = voice.story_frames(clip,5,False)
+    assert len(samples)==4 and samples[0][0]<.3 and samples[-1][0]>4.8
+    assert any(1<=at<=2 for at,im in samples)
 
 
 def fake_claude(answers):
@@ -248,6 +259,38 @@ def test_a_scene_that_keeps_failing_lint_becomes_a_plain_card(voice_job, monkeyp
     assert voice.author(job, job.plan.scenes[0]).get("fallback")
 
 
+def test_omitted_photo_gets_one_retry_but_an_unrelated_photo_is_optional(voice_job,monkeypatch):
+    job=planned(voice_job,monkeypatch)
+    scene=job.plan.scenes[0]
+    scene.data["images"]=["app_home"]
+    ask=fake_claude({"voice scene":STORY})
+    monkeypatch.setattr(voice,"ask_claude",ask)
+    assert not voice.author(job,scene).get("fallback")
+    assert len(ask.calls)==2 and "omitted" in ask.calls[1]["prompt"]
+    assert not voice._photo_note({"html":'<img src="assets/app_home.png">'},["app_home.png"])
+    assert not voice._photo_note({"css":"background:url('./assets/app_home.png')"},["app_home.png"])
+    assert voice._photo_note({"html":'<img src="assets/invented.png">'},[])
+
+
+def test_explainer_limits_photo_reuse_and_stages_alias_for_renderer(voice_job,monkeypatch):
+    answer={**PLAN,"beats":[{**b,"kind":"story","images":["app_home"]} for b in PLAN["beats"]]}
+    monkeypatch.setattr(voice,"ask_claude",fake_claude({"voice plan":answer}))
+    voice_job.plan,_=voice.plan_job(voice_job)
+    scene=voice_job.plan.scenes[-1]
+    assert scene.data["images"]==["app_home_alt2"]
+    voice_job.plan.assets_needed[0].file="assets/app_home.png"
+    src=store.job_dir(voice_job.id)/"assets/app_home.png"
+    make_png(src,640,360)
+    class Staged(Exception):
+        pass
+    def check(build,*args):
+        assert (build/"assets/app_home_alt2.png").read_bytes()==src.read_bytes()
+        raise Staged
+    monkeypatch.setattr(voice,"run_hyperframes",check)
+    with pytest.raises(Staged):
+        voice.render_story(voice_job,scene,{**STORY,"html":'<img src="assets/app_home_alt2.png">'})
+
+
 def test_fix_rewrites_only_on_feedback_and_includes_the_current_scene(voice_job, monkeypatch):
     job = planned(voice_job, monkeypatch)
     ask = fake_claude({"voice scene": STORY})
@@ -273,7 +316,12 @@ def test_exported_voice_project_passes_the_app_validator(voice_job, monkeypatch)
     say = next(t for t in project["titles"] if t["id"].startswith("say-"))
     assert say["text"] == "LOOK HERE" and say["color"] == voice.THEMES["ocean"]["accent-ink"]
     assert any(i["id"].startswith("ring-") for i in project["images"])
-    assert next(c for c in project["clips"] if c["id"] == "v-demo")["transition"]["preset"].startswith("whip_")
+    assert all("transition" not in c and not c.get("keys") for c in project["clips"])
+    ring=next(i for i in project["images"] if i["id"].startswith("ring-"))
+    assert not ring.get("keys") and ring["entrance"]["preset"]=="fade"
+    assert say["entrance"]["preset"]=="fade"
+    assert all(t["entrance"]["preset"]=="none" for t in project["titles"] if t.get("captionGroupId"))
+    assert all(t["y"]>=.9 and t["size"]<=32 for t in project["titles"] if t.get("captionGroupId"))
     assert next(t for t in project["titles"] if t.get("captionGroupId"))["wordStyle"]["secondaryColor"] == voice.THEMES["ocean"]["accent"].upper()
 
 

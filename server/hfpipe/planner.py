@@ -9,7 +9,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from . import config, usage
+from . import config, direction, usage
 from .models import Job, Plan
 from .plan import normalize
 from .srt import to_srt
@@ -21,7 +21,8 @@ class PlannerError(RuntimeError):
 
 def system_prompt(style: str = "") -> str:
     """The editor brief plus the creator's standing preferences (planner/lessons.md), which win on conflict."""
-    system = (config.PLANNER_DIR / "system.md").read_text(encoding="utf-8")
+    system = (direction.brief(style) if not style or style in styles()
+              else (config.PLANNER_DIR / "system.md").read_text(encoding="utf-8"))
     lessons = config.PLANNER_DIR / "lessons.md"
     style_file = config.PLANNER_DIR / "styles" / f"{style}.md"
     if style and style_file.is_file():
@@ -66,8 +67,12 @@ PACES = {
 
 def build_input(job: Job, notes: str = "", current: Plan | None = None) -> str:
     parts = [f"Video duration: {job.video.duration_us / 1e6:.1f}s.", "Captions:", to_srt(job.captions)]
+    if not job.style or job.style in styles():
+        guides = direction.guidance(job, notes, current)
+        if guides:
+            parts.append("Selected art direction (use only where supported):\n" + guides)
     if job.script.strip():
-        parts += ["Creator's script (Telugu-English):", job.script.strip()]
+        parts += ["Creator's script or editing instructions:", job.script.strip()]
     if PACES[job.pace]:
         parts.append("Requested graphic pacing (keep the speech intact): " + PACES[job.pace])
     if notes.strip():
@@ -138,13 +143,21 @@ def run_codex(prompt_input: str, style: str = "") -> dict[str, Any]:
     schema = _codex_schema(json.loads((config.PLANNER_DIR / "plan.schema.json").read_text(encoding="utf-8")))
     prompt = "\n\n".join([system, "Do not run any commands or read files; answer only with the plan JSON.",
                           "Think hard, like a senior cricket video editor, then plan the graphics for this video.", prompt_input])
+    return codex_answer(prompt, schema)
+
+
+def codex_answer(prompt: str, schema: dict, images=()) -> dict[str, Any]:
+    """Use the selected ChatGPT subscription for both planning and visual checks."""
     started = time.monotonic()
     with tempfile.TemporaryDirectory(prefix="hf-codex-") as cwd:
         schema_file, answer = Path(cwd) / "schema.json", Path(cwd) / "answer.json"
         schema_file.write_text(json.dumps(schema), encoding="utf-8")
         cmd = [config.tool(config.CODEX_BIN), "exec", "--json", "--skip-git-repo-check", "--sandbox", "read-only",
                "-m", config.CODEX_MODEL, "-c", f'model_reasoning_effort="{config.CODEX_EFFORT}"',
-               "--output-schema", str(schema_file), "-o", str(answer), "-"]
+               "--output-schema", str(schema_file), "-o", str(answer)]
+        for image in images:
+            cmd.extend(["--image", str(image.resolve())])
+        cmd.append("-")
         proc = subprocess.run(cmd, input=prompt, capture_output=True, text=True, encoding="utf-8", cwd=cwd, timeout=900)
         events = [json.loads(line) for line in proc.stdout.splitlines() if line.startswith("{")]
         failure = next((e for e in events if e.get("type") in ("turn.failed", "error")), None)
@@ -154,7 +167,9 @@ def run_codex(prompt_input: str, style: str = "") -> dict[str, Any]:
         text = answer.read_text(encoding="utf-8")
     used = next((e.get("usage", {}) for e in reversed(events) if e.get("type") == "turn.completed"), {})
     try:
-        payload = _from_codex(json.loads(text))
+        payload = json.loads(text)
+        if not images:
+            payload = _from_codex(payload)
     except json.JSONDecodeError as e:
         raise PlannerError(f"codex returned non-JSON output: {text[-400:]}") from e
     return {
@@ -206,12 +221,31 @@ def plan_job(job: Job, notes: str = "", fresh: bool = False, provider: str = "",
         cache.parent.mkdir(parents=True, exist_ok=True)
         cache.write_text(json.dumps(result), encoding="utf-8")
     plan = parse_plan(result)
+    if not plan.caption_preset:
+        plan.caption_preset = "auto"
+    if not plan.genre:
+        plan.genre = "sports"
     from .halfscreen import EDITIONS, TEMPLATES
+    if job.style == "half-screen":
+        plan.camera_position = direction.placement(job, notes, plan.camera_position, job.plan if revise else None)
+    if job.style == direction.CREATOR:
+        plan.scenes = [s for s in plan.scenes if s.template in direction.OVERLAYS | direction.FULL]
+    if job.style == direction.QUIZ:
+        plan.scenes = [s for s in plan.scenes if s.template == "stage-quiz"]
+        if not plan.scenes:
+            raise ValueError("No quiz questions or clues found. Include the spoken questions in your captions.")
+        plan.camera_position = direction.placement(job, notes, plan.camera_position, job.plan if revise else None)
     if job.style in EDITIONS:
         plan.theme = EDITIONS[job.style]
     for scene in plan.scenes:
-        if scene.template in TEMPLATES:
+        if scene.template=="creator-camera" and job.style in ("",direction.CREATOR):
+            scene.data.pop("move",None)
+        if not job.style:
+            direction.check_auto_card(scene)
+        if scene.template in TEMPLATES | direction.OVERLAYS | {"player-cutout","photo-overlay"}:
             scene.mode = "overlay"
+        elif scene.template in direction.FULL:
+            scene.mode = "fullframe"
     plan.scenes = [s for s in plan.scenes if s.template in _known_templates()]  # e.g. a model inventing "face" scenes
     return normalize(plan, job.video.duration_us / 1e6)
 
@@ -223,6 +257,5 @@ def _known_templates() -> set[str]:
 
 
 def styles() -> list[str]:
-    """Saved editing styles (planner/styles/*.md), by name."""
-    folder = config.PLANNER_DIR / "styles"
-    return sorted(p.stem for p in folder.glob("*.md")) if folder.is_dir() else []
+    """Selectable compositions. Older plans retain their render paths."""
+    return ["half-screen", direction.CREATOR, direction.QUIZ]

@@ -91,18 +91,18 @@ def test_catalog_and_revision_preserve_pace_and_style(tmp_path, monkeypatch):
     client = TestClient(api.app)
     catalog = client.get("/styles?details=true").json()
     assert catalog["styles"] == client.get("/styles").json()
-    assert set(hs.EDITIONS) <= set(catalog["styles"])
+    assert catalog["styles"] == ["half-screen", "creator-graphics", "quiz"]
     assert "measured" in catalog["paces"]
     video = make_video(tmp_path / "in.mp4", 2, 320, 568)
     with video.open("rb") as src:
         response = client.post("/jobs", files={"video": ("in.mp4", src, "video/mp4"),
             "captions": ("c.srt", io.BytesIO(b"1\n00:00:00,000 --> 00:00:01,000\nThe final over\n"))},
-            data={"auto_plan": "false", "pace": "quick", "style": "match-desk"})
+            data={"auto_plan": "false", "pace": "quick", "style": "half-screen"})
     job = response.json()
-    assert job["pace"] == "quick" and job["style"] == "match-desk" and "stage-duel" in job["templates"]
+    assert job["pace"] == "quick" and job["style"] == "half-screen" and "stage-duel" in job["templates"]
     calls = []
     monkeypatch.setattr(api.pipeline, "submit", lambda *args: calls.append(args))
-    result = client.post(f"/jobs/{job['id']}/plan", json={"style": "long-read", "pace": "measured"}).json()
-    assert result["pace"] == "measured" and result["style"] == "long-read"
+    result = client.post(f"/jobs/{job['id']}/plan", json={"style": "creator-graphics", "pace": "measured"}).json()
+    assert result["pace"] == "measured" and result["style"] == "creator-graphics"
     assert "incompatible templates" in calls[0][2]
     assert planner.PACES["measured"] in planner.build_input(store.load(job["id"]))

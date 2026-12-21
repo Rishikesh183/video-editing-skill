@@ -40,15 +40,14 @@ const frames = ["0.50s", "1.50s", "3.08s", "4.00s", "5.60s", "7.20s"].map((t) =>
   strip.appendChild(f);
   return f;
 });
-KIT.slide(tl, "#title", 0.1, 0, -24);
-KIT.pop(tl, "#video", 0.5); KIT.lit(tl, "#video", 0.5); KIT.wire(tl, "#w1", 1.0);
-tl.from(frames, { opacity: 0, y: 30, duration: 0.35, ease: "expo.out", stagger: 0.1 }, 1.2);
-tl.from(".fr .ts", { yPercent: 100, duration: 0.3, ease: "expo.out", stagger: 0.25 }, 3.3);
+KIT.lit(tl, "#video", 0.5); KIT.wire(tl, "#w1", 1.0);
+tl.from(frames, { opacity: 0, duration: 0.2, ease: "power2.out", stagger: 0.1 }, 1.2);
+tl.from(".fr .ts", { opacity: 0, duration: 0.2, stagger: 0.25 }, 3.3);
 KIT.dim(tl, "#video", 3.3);
-KIT.wire(tl, "#w2", 6.0); KIT.pop(tl, "#vision", 6.3); KIT.lit(tl, "#vision", 6.4); KIT.dim(tl, "#vision", 8.4);
-KIT.pop(tl, "#story", 8.5); KIT.lit(tl, "#story", 8.5); KIT.wire(tl, "#w3", 8.8);
-KIT.slide(tl, "#s1", 9.0, -30, 0); KIT.slide(tl, "#s2", 9.4, -30, 0); KIT.dim(tl, "#story", 10.0);
-KIT.wire(tl, "#w4", 10.0); KIT.wire(tl, "#w5", 10.0); KIT.pop(tl, "#judge", 10.2); KIT.lit(tl, "#judge", 10.3);
-KIT.pop(tl, "#rule", 11.2); KIT.type(tl, "#rule", "No verdict without positive evidence.", 11.4, 1.4);
+KIT.wire(tl, "#w2", 6.0); KIT.fade(tl, "#vision", 6.3); KIT.dim(tl, "#vision", 8.4);
+KIT.fade(tl, "#story", 8.5); KIT.wire(tl, "#w3", 8.8);
+KIT.fade(tl, "#s1", 9.0); KIT.fade(tl, "#s2", 9.4); KIT.dim(tl, "#story", 10.0);
+KIT.wire(tl, "#w4", 10.0); KIT.wire(tl, "#w5", 10.0); KIT.fade(tl, "#judge", 10.2);
+KIT.type(tl, "#rule", "No verdict without positive evidence.", 11.4, 1.4);
 
 sounds: [{"sound":"type_burst","at":11.4,"anchor":"#rule"}]

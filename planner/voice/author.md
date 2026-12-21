@@ -17,7 +17,7 @@ every element appears on the exact words that introduce it. You get the beat's b
 ## What you write
 "css" scene styles, "html" the markup inside #scene, "js" code that fills the GSAP timeline `tl` (seconds).
 These already exist, do not recreate them: <html>, <head>, #root, #scene, gsap, `tl`, `dur`, `W`, `H`, `KIT`, a
-final fade-out and `tl.seek(0)`. Scenes start on a plain themed ground, so add your own objects on it.
+final outro fade and `tl.seek(0)`. Show the photo, subject label or diagram base from frame zero. No blank lead-in.
 
 Kit CSS classes: .abs (absolute), .head (display font, caps), .mono, .accent, .accent2, .muted, .panel (card),
 .plate (accent box with --accent-ink text), .stripes (accent/dark hazard bars), .bleed (full-bleed photo with
@@ -30,43 +30,38 @@ Theme colours are CSS variables: --bg --panel --panel-hi --line --accent --accen
 --ok --bad --warn --glow --stripe, plus --display for the headline font. Use only these colours; never hex.
 Fonts: var(--display) for headlines, Inter for body, .mono for timecodes and labels.
 Images: <img src="assets/<slot>.png">. When a beat has an image, make it a hero of the scene, large, not a thumbnail.
-Read every image first and judge its real shape and contents. A logo with
+Read every image first and judge its real shape and contents. Show the matching photo on the subject's cue,
+with faces and action clear of labels. Keep it recognisable through the payoff. If no supplied picture fits,
+use a meaningful diagram or typographic composition. Never invent a filename or leave a vacant photo box. A logo with
 a white background needs a white rounded plate behind it rather than sitting on the dark ground.
 
 Kit JS (`tl` first, times in seconds):
-KIT.reveal(tl, "#id", "text", at, hot?, stagger?)  words rise in; `hot` = word index the accent starts from
+KIT.reveal(tl, "#id", "text", at, hot?, stagger?)  words appear in place. `hot` = word index the accent starts from
                                                    (negative counts from the end)
 KIT.type(tl, "#id", "text", at, duration)          types on letter by letter
-KIT.pop(tl, sel, at)                               scales in with a small overshoot
-KIT.slide(tl, sel, at, x?, y?)                     slides in from an offset
+KIT.fade(tl, sel, at)                              brings in a label or picture at fixed size
+KIT.mark(tl, "#id", at)                           draws one accent rule under an existing short label
+KIT.slide(tl, sel, at, x?, y?)                     short directional cue for a new row, up to 16px
 KIT.wire(tl, "#path", at, duration?)               draws an svg path
 KIT.lit(tl, sel, at) / KIT.dim(tl, sel, at)        lights a panel with the accent, or dims it again
 KIT.count(tl, "#id", from, to, at, duration, fmt?) number or timecode driven by the timeline
-KIT.push(tl, sel, at, duration, zoom?, x?)         slow camera push on a photo (Ken Burns)
 KIT.bar(tl, ".bar", at, fraction, duration?)       grows a bar (inside a .track) to a fraction of its width
 Plain GSAP works too: tl.to, tl.from, tl.set.
 
 ## Motion
-Arrivals use expo.out or power4.out, 0.3-0.6 s. Text lands and then holds still. A diagram grows one part per
-spoken phrase. Long scenes should dim what was just explained and light the next part.
-Nothing important in the last 0.4 s, which fade out.
-- No idle wobble: no breathing, floating, pulsing or looping drift to fill time. It reads as "the video is waiting".
-  If the scene has seconds left after the last arrival, hold parts back and reveal them on later words, step a
-  highlight from part to part as the voice names them, or let a counter or progress bar advance. Pause at any
-  second: something meaningful should be landing or moving with intent.
-- Put 0.3-0.75 s of stillness between an action and its result (the bar fills, a beat, then the number stamps).
-- One direction for the scene: things that slide in all travel the same way (default: from the right, moving left).
-  Use upward motion only for a conclusion rising above what came before. Never ping-pong directions.
-- Swapping one headline for the next inside a scene: the old one grows to 1.2x and fades out in 0.2 s (power3.in),
-  the new one grows from 0.75x to 1x in 0.5 s (expo.out). Both grow, so the push reads as one camera move.
-  Sliding swaps travel about 12% of the frame, not fully off screen.
-- Similar elements share one ease and duration. A single entrance lasts at most 0.8 s; a whole stagger at most
-  0.5 s. Exits are quicker than entrances (about 75%). back.out(1.4-1.7) is the most overshoot allowed; never
-  bounce or elastic eases.
-- Move with transforms: x, y, scale, scaleX/scaleY (set transformOrigin for bars), rotation and opacity. Do not
-  tween width, height, left, top, margin or padding.
-- Place every tween with the position parameter (an absolute time in seconds, or "<" / ">" relative to the
-  previous one), not delay. Only one tween per property per element at a time.
+- Keep a visual anchor from the first frame. An outgoing opener stays until the next subject or comparison is
+  readable. A tiny kicker or empty chart track cannot carry a pause. Never invent team names to fill space.
+- Treat a group with no individual data as one labelled subject. Never repeat generic TEAM or PLAYER labels
+  or draw an arbitrary number of icons. Keep the same subject in the same column across a comparison.
+- Keep photos, screenshots, titles and the camera at a fixed size. Never zoom, pan, bounce, pulse, spin or loop.
+  Use a clean cut at the boundary. Keep the last composition visible through the cut. The renderer handles the outro.
+- Choose one useful change per spoken idea. An opinion may need only a held picture. For a contrast, keep the
+  labels still and switch emphasis. For a relationship draw a wire once. For evidence underline a short phrase.
+  For comparable quantities fill a bar from its baseline. Use scaleX or scaleY only on the fill. Never scale a group.
+- Reveal exact scores and ranges together on their spoken cue. Only use a counter to show an actual progression.
+  Leave reading time after each change. No need for continuous action. Avoid moving text over a moving illustration.
+- Swap text in the same position with a cut or short opacity fade. Use power2.out for short arrivals, 0.16–0.3 s.
+  Place each tween on the timeline, never via delay. Do not tween width, height, left, top, margin or padding.
 
 ## Rules that prevent broken renders
 - No Date.now, Math.random, timers, requestAnimationFrame, fetch or tl.call. Callbacks do not fire during render.

@@ -41,13 +41,26 @@ window.KIT = (() => {
     return nodes;
   }
   function reveal(tl, sel, text, at, hot = null, stagger = 0.08) {
-    tl.from(words(sel, text, hot), { opacity: 0, y: 30, duration: 0.45, ease: "expo.out", stagger }, at);
+    const nodes = words(sel, text, hot);
+    tl.from(nodes, { opacity: 0, duration: 0.18, ease: "power2.out",
+      stagger: Math.min(stagger, 0.4 / Math.max(1, nodes.length - 1)) }, at);
   }
-  function pop(tl, sel, at) {
-    tl.from(sel, { opacity: 0, scale: 0.85, duration: 0.45, ease: "back.out(1.7)" }, at);
+  function fade(tl, sel, at) {
+    tl.from(sel, { opacity: 0, duration: 0.18, ease: "power2.out" }, at);
   }
-  function slide(tl, sel, at, x = 0, y = 40) {
-    tl.from(sel, { opacity: 0, x, y, duration: 0.5, ease: "expo.out" }, at);
+  // Draw a rule under an existing label without reflowing or scaling its text.
+  function mark(tl, sel, at) {
+    const box = el(sel);
+    if (!box) return;
+    if (getComputedStyle(box).position === "static") box.style.position = "relative";
+    const rule = document.createElement("span");
+    rule.style.cssText = "position:absolute;left:0;bottom:-.07em;width:100%;height:.055em;min-height:3px;background:var(--accent);transform-origin:left center;pointer-events:none";
+    box.appendChild(rule);
+    tl.fromTo(rule, { scaleX: 0 }, { scaleX: 1, duration: 0.28, ease: "power2.out" }, at);
+  }
+  function slide(tl, sel, at, x = 0, y = 12) {
+    const limit = v => Math.max(-16, Math.min(16, v));
+    tl.from(sel, { opacity: 0, x: limit(x), y: limit(y), duration: 0.24, ease: "power2.out" }, at);
   }
   // Draw an SVG path on.
   function wire(tl, sel, at, dur = 0.4) {
@@ -68,25 +81,9 @@ window.KIT = (() => {
     box.textContent = fmt(from);
     tl.to(o, { v: to, duration: dur, ease: "power2.out", onUpdate: () => { box.textContent = fmt(o.v); } }, at);
   }
-  // A slow camera push on a photo for the whole scene (Ken Burns); `zoom` is the final scale.
-  function push(tl, sel, at, dur, zoom = 1.08, x = 0) {
-    tl.fromTo(sel, { scale: 1.0, x: 0 }, { scale: zoom, x, duration: dur, ease: "none", immediateRender: true }, at);
-  }
   // A bar growing to `fraction` of its track.
   function bar(tl, sel, at, fraction, dur = 0.7) {
     tl.fromTo(sel, { scaleX: 0 }, { scaleX: Math.max(0, Math.min(1, fraction)), duration: dur, ease: "expo.out", immediateRender: true }, at);
-  }
-  // Sparks drifting up and fading (behind a gold headline). Deterministic positions: renders repeat exactly.
-  function sparks(tl, sel, at, n = 18, dur = 2.4) {
-    const box = el(sel);
-    for (let i = 0; i < n; i++) {
-      const s = document.createElement("i");
-      s.style.left = ((i * 37 + 11) % 100) + "%"; s.style.top = (40 + ((i * 53) % 40)) + "%";
-      box.appendChild(s);
-      tl.fromTo(s, { opacity: 0, y: 0, scale: 0.4 },
-        { opacity: 1, y: -60 - (i % 5) * 30, scale: 1, duration: dur * 0.5, ease: "power1.out", immediateRender: true }, at + (i % 6) * 0.08);
-      tl.to(s, { opacity: 0, duration: dur * 0.5, ease: "power1.in" }, at + dur * 0.5 + (i % 6) * 0.08);
-    }
   }
   // A grid of n dots in `cols` columns, all dim ("off") until lit.
   function grid(sel, n, cols) {
@@ -101,5 +98,7 @@ window.KIT = (() => {
     const dots = Array.from(el(sel).querySelectorAll("i")).slice(from, to);
     dots.forEach((d, i) => tl.set(d, { className: cls }, at + (dur * i) / Math.max(1, dots.length)));
   }
-  return { $, $$, timeline, chars, words, type, reveal, pop, slide, wire, lit, dim, count, push, bar, sparks, grid, light };
+  // Saved scenes may still call the old helpers. Preserve their cue without moving the camera.
+  return { $, $$, timeline, chars, words, type, reveal, fade, mark, slide, wire, lit, dim, count, bar, grid, light,
+    pop: fade, push: (tl, sel, at) => { if (at > 0) fade(tl, sel, at); }, sparks: () => {} };
 })();

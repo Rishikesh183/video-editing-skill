@@ -64,19 +64,34 @@ def writing(job_id: str) -> bool:
 
 
 def _inputs(job: Job, notes: str) -> str:
+    from .export import _edited_captions
+    from .render import photo_file
     seconds = job.video.duration_us / 1e6
     shape = "YouTube Short / Instagram Reel" if seconds <= 180 and job.ratios[:1] == ["9:16"] else "video"
     parts = [f"Video: {seconds:.0f} s, {shape}, {'voice-over explainer' if job.mode == 'voice' else 'talking head'}."]
+    if job.style == "quiz":
+        parts.append("Quiz. Invite viewers to play. Keep answers and identifying photos out of the cover and upload copy. Use no photo slots.")
     if job.plan and job.plan.story.strip():
         parts += ["Editor's notes on the story:", job.plan.story.strip()]
     if job.plan:
+        scenes = [s for s in job.plan.scenes if s.approved]
+        if scenes:
+            # Preserve the hook and topic changes without feeding a second copy of the timeline.
+            beats = []
+            for s in scenes:
+                words = " / ".join(str(s.data[k]) for k in ("kicker","title","text","highlight","label","sub","name")
+                                   if s.data.get(k))
+                if words:
+                    beats.append(f"{s.start:g}s {words[:110]}")
+            if beats:
+                parts += ["Opening and section headings (exclude teasers for later videos):", "\n".join(beats[:32])]
         parts += ["Motion palette and photo slots:", job.plan.theme,
-                  "\n".join(f"{a.slot} ({'available' if a.file else 'requested'}): {a.description}"
+                  "\n".join(f"{a.slot} ({'available' if photo_file(job,a.slot,False) else 'requested'}): {a.description}"
                             for a in job.plan.assets_needed)]
     if job.script.strip():
         parts += ["Creator's script:", job.script.strip()]
     parts += ["Captions (seconds, what he says):",
-              "\n".join(f"{c.start:.0f}s {c.text}" for c in job.captions) or "(none)"]
+              "\n".join(f"{c.start:.0f}s {c.text}" for c in _edited_captions(job)) or "(none)"]
     if notes.strip():
         parts.append("Creator's notes for this rewrite: " + notes.strip())
     return "\n\n".join(parts)
@@ -92,7 +107,7 @@ def write(job_id: str, notes: str = "") -> dict[str, Any]:
     out = clean(answer)
     try:
         source = "\n".join([job.script, *(c.text for c in job.captions)])
-        out["thumbnail"] = press.thumbnail(job, answer.get("thumbnail") or {}, out["youtube"]["title"], source)
+        out["thumbnail"] = press.thumbnail(job, answer.get("thumbnail") or {}, out["youtube"]["title"], source, notes)
     except Exception:
         import logging
         logging.getLogger("hfpipe").exception("Thumbnail for %s failed", job_id)

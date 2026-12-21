@@ -37,9 +37,7 @@ TAIL = 0.8  # the picture holds a moment after the last word
 RENDER_FPS = 30
 PULSE_VOLUME = 0.16
 SFX_VOLUME = 0.9
-TRANSITION_US = 300_000
 MISSED_SPEECH = 3.0  # seconds of sound with no captions before the creator is warned
-MAX_ZOOM = 2.6
 
 # Same look in every video, recoloured to fit the script.
 THEMES: dict[str, dict[str, str]] = {
@@ -109,7 +107,6 @@ PLAN_SCHEMA = _obj({
 STORY_SCHEMA = _obj({"css": _STR, "html": _STR, "js": _STR, "sounds": _sound_list(SOUNDS)})
 SCREEN_SCHEMA = _obj({
     "crop": {"type": "array", "items": _NUM},
-    "moves": {"type": "array", "items": _obj({"at": _NUM, "x": _NUM, "y": _NUM, "zoom": _NUM})},
     "ring": _obj({"show": {"type": "boolean"}, "at": _NUM, "end": _NUM, "x": _NUM, "y": _NUM}),
     "callouts": {"type": "array", "items": _obj({"at": _NUM, "end": _NUM, "text": _STR, "y": _NUM})},
     "sounds": _sound_list(voice_sound.SCREEN.values()), "note": _STR,
@@ -121,7 +118,11 @@ REVIEW_SCHEMA = _obj({
 })
 REVIEW_BRIEF = """You are reviewing an explainer video before the creator sees it. Read every image file listed below.
 Each tile is a frame from the video, labelled with its scene id and time. Captions are drawn later over the bottom 16%,
-so an empty strip there is correct. Frames of "screen" scenes show the final camera position.
+so an empty strip there is correct. Compare the early, middle and settled compositions. The framing should hold.
+Flag zooms, bouncing type, drifting pictures or an empty hold between a departing title and the next idea.
+Keep the subject or first label visible until its replacement is readable. Flag repeated dummy labels,
+invented group sizes, or a comparison that switches sides. Prefer a fixed crop and one cue-led change
+such as underlining the spoken figure or filling a comparison bar. Never request motion to fill a pause.
 
 Report only real defects a viewer would notice: elements overlapping or colliding; text cut off, running off screen,
 wrapping badly or breaking mid-word; code or HTML showing as text; unreadably small text; poor contrast; a nearly
@@ -317,9 +318,9 @@ def plan_job(job: Job, notes: str = "", revise: bool = False) -> tuple[Plan, lis
         scenes.append(Scene(id=beat["id"], start=beat["start"], end=beat["end"], mode="fullframe", template=kind, reason=beat["reason"],
                             data={"title": beat["title"], "brief": beat["brief"], "images": images}))
     scenes = tidy(scenes, job.captions, duration)
-    if job.style in LOOKS:  # photo stories: no picture more than twice (screenshots may be revisited)
-        limit_reuse(scenes)
-        assets = photo_requests(scenes, assets)
+    # The explainer uses real photos too. Keep repeat visits to screen evidence intact.
+    limit_reuse([s for s in scenes if s.template == "story"])
+    assets = photo_requests(scenes, assets)
     used = {i for s in scenes for i in s.data["images"]}
     theme = answer["theme"] if answer["theme"] in THEMES else DEFAULT_THEME
     plan = Plan(story=answer["story"], theme=theme, scenes=scenes, assets_needed=[a for a in assets if a.slot in used])
@@ -356,8 +357,9 @@ def _scene_file(job: Job, scene: Scene) -> Path:
 
 def _scene_key(job: Job, scene: Scene) -> str:
     assert job.plan is not None
-    parts = [kind_of(job, scene), job.plan.theme, scene.data.get("brief", ""), f"{scene.end - scene.start:.3f}", _scene_words(job, scene),
-             _text("author.md"), _text("example.md"), _text("screen.md")]  # a better brief refreshes old scenes on the next render
+    kind = kind_of(job,scene)
+    parts = [kind, job.plan.theme, job.ratios[0], scene.data.get("brief", ""), f"{scene.end - scene.start:.3f}",
+             _scene_words(job, scene), _text("screen.md") if kind=="screen" else author_system(job.style)]
     for slot in scene.data.get("images", []):
         path = slot_file(job, slot)
         parts.append(hashlib.sha256(path.read_bytes()).hexdigest() if path else "-")
@@ -375,6 +377,20 @@ def _lint(doc: dict[str, Any]) -> str:
         return "scenes cannot contain <script> tags or external URLs"
     if not str(doc.get("js", "")).strip():
         return "the scene has no animation"
+    if re.search(r"""\bKIT\s*\.\s*(push|pop|sparks)\s*\(|\b(scale|zoom|repeat|yoyo)['"]?\s*:|\b(back|bounce|elastic)\.(in|out)""",
+                 str(doc.get("js","")), re.I) or re.search(r"@keyframes|\banimation(?:-name)?\s*:", source, re.I):
+        return "Hold framing fixed. Use KIT.fade, KIT.mark or a single bar fill. No scaling, loops or overshoot."
+    return ""
+
+
+def _photo_note(doc: dict[str, Any], images: list[str]) -> str:
+    """Catch omitted uploads and broken local image paths before paying for a render."""
+    markup = f"{doc.get('html', '')}\n{doc.get('css', '')}"
+    used = set(re.findall(r"""(?:src\s*=|url\()\s*['"]?(?:\./)?assets/([\w.-]+\.png)\b""", markup, re.I))
+    if used - set(images):
+        return "Remove unavailable images: " + ", ".join(sorted(used - set(images)))
+    if images and not used:
+        return "You omitted the supplied pictures. Show a relevant one prominently via <img src=\"assets/SLOT.png\"> unless the image is misleading"
     return ""
 
 
@@ -419,7 +435,7 @@ def fallback_doc(scene: Scene) -> dict[str, Any]:
     """A plain title card, so one bad scene can never sink the whole video."""
     title = html.escape(str(scene.data.get("title") or ""))
     return {"css": ".t { left: 8%; right: 8%; top: 38%; text-align: center; font-size: 110px; }", "html": f'<div class="grain"></div><div class="abs t head" id="t">{title}</div>',
-            "js": 'KIT.slide(tl, "#t", 0.2);', "sounds": [], "fallback": True}
+            "js": 'KIT.mark(tl, "#t", 0.2);', "sounds": [], "fallback": True}
 
 
 def author(job: Job, scene: Scene, feedback: str = "", error: str = "") -> dict[str, Any]:
@@ -433,7 +449,7 @@ def author(job: Job, scene: Scene, feedback: str = "", error: str = "") -> dict[
     prompt, images = _author_prompt(job, scene, note, current if current and current.get("key") == key else None)
     doc = _ask_scene(job, scene, prompt, images)
     if kind_of(job, scene) == "story":
-        problem = _lint(doc)
+        problem = _lint(doc) or _photo_note(doc, images)
         if problem:  # one retry with the reason, then a plain card rather than a dead job
             prompt, images = _author_prompt(job, scene, f"The scene was rejected: {problem}.", doc)
             doc = _ask_scene(job, scene, prompt, images)
@@ -459,7 +475,9 @@ def theme_css(name: str, w: int, h: int) -> str:
 
 def scene_page(doc: dict[str, Any], theme: str, ratio: Ratio, seconds: float, last: bool = False) -> str:
     w, h = CANVAS[ratio]
-    fade = 0.45 if last else 0.25
+    # Keep consecutive beats fully visible through the last frame. Only the outro fades.
+    finish = ('tl.to("#scene", {opacity:0, duration:0.32, ease:"power2.in"}, dur-0.32);'
+              if last else 'tl.to({}, {duration:dur}, 0);')
     return f"""<!doctype html>
 <html lang="en">
 <head>
@@ -481,7 +499,7 @@ def scene_page(doc: dict[str, Any], theme: str, ratio: Ratio, seconds: float, la
     const W = {w}, H = {h}, dur = {seconds:g};
     const tl = KIT.timeline();
 {doc.get("js", "")}
-    tl.to("#scene", {{ opacity: 0, duration: {fade}, ease: "power2.in" }}, Math.max(0, dur - {fade}));
+    {finish}
     tl.seek(0);
   </script>
 </body>
@@ -498,10 +516,14 @@ def render_story(job: Job, scene: Scene, doc: dict[str, Any], last: bool = False
     seconds = _render_seconds(scene)
     ratio = job.ratios[0]
     page = scene_page(doc, job.plan.theme if job.plan else DEFAULT_THEME, ratio, seconds, last)
-    images = [p for p in (slot_file(job, s) for s in scene.data.get("images", [])) if p]
+    # The author sees slot names, even when an alternate slot falls back to the original file.
+    images = {f"{s}.png": p for s in scene.data.get("images", []) if (p := slot_file(job, s))}
     digest = hashlib.sha256(page.encode())
-    for part in [KIT_DIR / "kit.css", KIT_DIR / "kit.js", *images]:
+    for part in [KIT_DIR / "kit.css", KIT_DIR / "kit.js"]:
         digest.update(part.read_bytes())
+    for name, image in images.items():
+        digest.update(name.encode())
+        digest.update(image.read_bytes())
     cached = config.RENDER_CACHE / f"voice-{digest.hexdigest()[:20]}.mp4"
     dest = store.job_dir(job.id) / "renders" / f"{scene.id}-{ORIENT[ratio]}.mp4"
     dest.parent.mkdir(parents=True, exist_ok=True)
@@ -513,8 +535,8 @@ def render_story(job: Job, scene: Scene, doc: dict[str, Any], last: bool = False
         shutil.copytree(config.TEMPLATES / "_shared" / "fonts", build / "assets" / "fonts")
         for part in (KIT_DIR / "kit.css", KIT_DIR / "kit.js"):
             shutil.copyfile(part, build / "assets" / part.name)
-        for image in images:
-            shutil.copyfile(image, build / "assets" / image.name)
+        for name, image in images.items():
+            shutil.copyfile(image, build / "assets" / name)
         (build / "index.html").write_text(page, encoding="utf-8")
         (build / "meta.json").write_text(json.dumps({"id": scene.id, "name": scene.id}), encoding="utf-8")
         (build / "hyperframes.json").write_text(json.dumps({"paths": {"assets": "assets"}}), encoding="utf-8")
@@ -564,34 +586,6 @@ def screen_still(job: Job, scene: Scene, doc: dict[str, Any]) -> tuple[Path, dic
     return dest, place
 
 
-def camera(place: dict[str, Any], w: int, h: int, x: float, y: float, zoom: float) -> dict[str, float]:
-    """Keyframe offsets that centre image point (x, y) at `zoom`, stopping before an edge of the frame shows."""
-    l, t, r, b = place["crop"]
-    u = (place["x"] + (x - l) / max(1e-6, r - l) * place["w"]) / w
-    v = (place["y"] + (y - t) / max(1e-6, b - t) * place["h"]) / h
-    room = (zoom - 1) / 2
-    return {"scale": round(zoom, 3), "x": round(min(0.5 + room, max(0.5 - room, 0.5 - (u - 0.5) * zoom)), 4),
-            "y": round(min(0.5 + room, max(0.5 - room, 0.5 - (v - 0.5) * zoom)), 4)}
-
-
-def screen_keys(doc: dict[str, Any], place: dict[str, Any], w: int, h: int, length_us: int) -> list[dict[str, Any]]:
-    moves = sorted(doc.get("moves") or [], key=lambda m: m.get("at", 0))
-    keys: list[dict[str, Any]] = []
-    for move in moves:
-        at = min(length_us, max(0, us(float(move.get("at", 0)))))
-        if keys and at <= keys[-1]["timeUs"]:
-            continue
-        zoom = min(MAX_ZOOM, max(1.0, float(move.get("zoom", 1.0))))
-        keys.append({"timeUs": at, **camera(place, w, h, float(move.get("x", 0.5)), float(move.get("y", 0.5)), zoom), "easing": "ease_in_out"})
-    if not keys or keys[0]["timeUs"] > 0:
-        keys.insert(0, {"timeUs": 0, "scale": 1.0, "x": 0.5, "y": 0.5, "easing": "ease_in_out"})
-    if keys[-1]["timeUs"] < length_us:
-        end = keys[-1]
-        keys.append({**end, "timeUs": length_us, "scale": round(end["scale"] * 1.02, 3)})  # the slight drift of a held shot
-    keys[-1]["easing"] = "linear"
-    return keys
-
-
 def ring_file(job: Job) -> Path:
     assert job.plan is not None
     dest = store.job_dir(job.id) / "voice" / "ring.png"
@@ -609,15 +603,23 @@ def clean_callout(text: str) -> str:
     return " ".join(_ARROWS.sub(" ", str(text)).split())
 
 
-def _key_at(keys: list[dict[str, Any]], at_us: int) -> dict[str, Any]:
-    return next((k for k in reversed(keys) if k["timeUs"] <= at_us), keys[0])
-
-
-def _point(place: dict[str, Any], w: int, h: int, x: float, y: float, key: dict[str, Any]) -> tuple[float, float]:
+def _point(place: dict[str, Any], w: int, h: int, x: float, y: float) -> tuple[float,float]:
+    """Map the original screenshot directly into the single, fixed visible crop."""
     l, t, r, b = place["crop"]
-    u = (place["x"] + (x - l) / max(1e-6, r - l) * place["w"]) / w
-    v = (place["y"] + (y - t) / max(1e-6, b - t) * place["h"]) / h
-    return 0.5 + (u - 0.5) * key["scale"] + key["x"] - 0.5, 0.5 + (v - 0.5) * key["scale"] + key["y"] - 0.5
+    return ((place["x"] + (x-l)/(r-l)*place["w"])/w,
+            (place["y"] + (y-t)/(b-t)*place["h"])/h)
+
+
+def ring_position(doc, place, w, h):
+    ring = doc.get("ring") or {}
+    if not ring.get("show"):
+        return None
+    x, y = float(ring.get("x", .5)), float(ring.get("y", .5))
+    l, t, r, b = place["crop"]
+    u, v = _point(place, w, h, x, y)
+    if l <= x <= r and t <= y <= b and 0 <= u <= 1 and 0 <= v <= 1:
+        return u, v
+    return None
 
 
 def build(job: Job, ratio: Ratio) -> tuple[dict[str, Any], list[dict[str, Any]], dict[str, Path], list[str]]:
@@ -656,40 +658,39 @@ def build(job: Job, ratio: Ratio) -> tuple[dict[str, Any], list[dict[str, Any]],
             clips.append({"id": f"v-{scene.id}", "sourceId": sid, "inUs": 0, "outUs": length, "muted": True})
             continue
         still, place = screen_still(job, scene, doc)
-        keys = screen_keys(doc, place, w, h, length)
-        clips.append({"id": f"v-{scene.id}", "sourceId": add(f"shot-{scene.id}", still), "inUs": 0, "outUs": length, "muted": True, "keys": keys})
+        clips.append({"id": f"v-{scene.id}", "sourceId": add(f"shot-{scene.id}", still), "inUs": 0, "outUs": length, "muted": True})
         ring = doc.get("ring") or {}
-        if ring.get("show"):
-            at, end = start + us(float(ring.get("at", 0))), min(start + length, start + us(float(ring.get("end", 0))))
+        point = ring_position(doc,place,w,h)
+        if point:
+            at, end = start + max(0,us(float(ring.get("at", 0)))), min(start + length, start + us(float(ring.get("end", 0))))
             if end - at >= MIN_CLIP_US:
-                rx, ry = _point(place, w, h, float(ring.get("x", 0.5)), float(ring.get("y", 0.5)), _key_at(keys, at - start))
+                rx, ry = point
                 images.append({"id": f"ring-{scene.id}", "sourceId": add("ring", ring_file(job)), "startUs": at, "endUs": end,
                                "x": round(rx, 4), "y": round(ry, 4), "width": 0.075 if w > h else 0.16, "muted": True,
-                               "keys": [{"timeUs": 0, "scale": 2.2, "opacity": 0.0, "easing": "back_out"},
-                                        {"timeUs": 350_000, "scale": 1.0, "opacity": 1.0, "easing": "linear"},
-                                        {"timeUs": end - at, "scale": 1.0, "opacity": 1.0}],
+                               "entrance": {"preset": "fade", "durationUs": 150_000},
                                "exit": {"preset": "fade", "durationUs": 200_000}})
         for n, call in enumerate(doc.get("callouts") or []):
             text = clean_callout(call.get("text", ""))
-            at, end = start + us(float(call.get("at", 0))), min(start + length, start + us(float(call.get("end", 0))))
+            at, end = start + max(0,us(float(call.get("at", 0)))), min(start + length, start + us(float(call.get("end", 0))))
             if text and end - at >= 300_000:
                 titles.append({"id": f"say-{scene.id}-{n}", "text": text, "startUs": at, "endUs": end, "x": 0.5,
                                "y": round(min(0.8, max(0.08, float(call.get("y", 0.12)))), 4), "size": 40.0, "font": "barlow_condensed", "bold": True,
                                "color": theme["accent-ink"], "wrapWidth": 0.86, "capitalize": True,
                                "decoration": {"background": theme["accent"], "backgroundOpacity": 1.0, "padding": 12.0, "cornerRadius": 6.0,
                                               "strokeColor": "#000000", "strokeWidth": 0.0},
-                               "entrance": {"preset": "pop", "durationUs": 250_000}, "exit": {"preset": "fade", "durationUs": 200_000}})
-    for i, (left, right) in enumerate(zip(clips, clips[1:])):
-        if kind_of(job, scenes[i + 1]) == "screen":
-            left["transition"] = {"rightId": right["id"], "preset": "zoom_punch", "durationUs": TRANSITION_US}
-        elif kind_of(job, scenes[i]) == "screen":
-            left["transition"] = {"rightId": right["id"], "preset": "whip_left", "durationUs": TRANSITION_US}  # one direction, never ping-pong
+                               "entrance": {"preset": "fade", "durationUs": 150_000}, "exit": {"preset": "fade", "durationUs": 150_000}})
+    # Cut on the voice. Story and screenshot joins share the same stable framing.
     project_len = sum(c["outUs"] - c["inUs"] for c in clips)
-    captions = _caption_titles(job, project_len, [], MAX_TITLES - len(titles))
+    # Reserve a gap below the graphic even when a portrait caption wraps to two lines.
+    from .export import caption_style
+    style = caption_style(None)
+    style.update(size=26 if h>w else 32, y=.91, wrapWidth=.86)
+    if job.style == "stat-story":
+        style["font"] = "anton"
+    captions = _caption_titles(job, project_len, [], MAX_TITLES - len(titles), h>w, style)
     for cue in captions:
+        cue["entrance"] = {"preset":"none"}
         cue["wordStyle"] = {"pattern": "alternating", "secondaryColor": theme["accent"].upper()}
-        if job.style == "stat-story":  # the stat pages are condensed caps: the captions match them
-            cue["font"] = "anton"
     spans = [(x["startUs"], x["endUs"]) for x in images + titles]
     captions = _fit_captions(captions, spans)
     if len(captions) < len(job.captions):
@@ -712,28 +713,65 @@ def build(job: Job, ratio: Ratio) -> tuple[dict[str, Any], list[dict[str, Any]],
 # ---- self-review -------------------------------------------------------------------------------------------------
 
 
-def _frame_of_screen(job: Job, scene: Scene, doc: dict[str, Any]) -> Image.Image:
-    """What the screen beat shows when the camera has settled, drawn here because the app does the real animation."""
+def _frame_of_screen(job: Job, scene: Scene, doc: dict[str, Any], at: float) -> Image.Image:
+    """Match the fixed screen crop and the annotations that are visible at this time."""
     w, h = CANVAS[job.ratios[0]]
     still, place = screen_still(job, scene, doc)
-    keys = screen_keys(doc, place, w, h, us(scene.end - scene.start))
-    key = keys[-1]
-    a = 1 / key["scale"]
     with Image.open(still) as im:
-        shot = im.convert("RGB").transform((w, h), Image.AFFINE, (a, 0, w / 2 - key["x"] * w * a, 0, a, h / 2 - key["y"] * h * a), Image.BILINEAR)
+        shot = im.convert("RGB")
     draw = ImageDraw.Draw(shot)
     font = _font(40)
     ring = doc.get("ring") or {}
-    if ring.get("show"):
-        rx, ry = _point(place, w, h, float(ring.get("x", 0.5)), float(ring.get("y", 0.5)), key)
+    point = ring_position(doc,place,w,h)
+    if point and ring.get("at",0)<=at<ring.get("end",0):
+        rx, ry = point
         r = (0.0375 if w > h else 0.08) * w
         draw.ellipse((rx * w - r, ry * h - r, rx * w + r, ry * h + r), outline=(255, 255, 0), width=6)
     for call in doc.get("callouts") or []:
+        if not call.get("at",0)<=at<call.get("end",0):
+            continue
         y, text = float(call.get("y", 0.12)) * h, clean_callout(call.get("text", "")).upper()[:60]
         width = font.getlength(text) + 36
         draw.rectangle(((w - width) / 2, y - 34, (w + width) / 2, y + 34), fill=(255, 208, 0))
         draw.text((w / 2, y), text, fill=(0, 0, 0), font=font, anchor="mm")
     return shot
+
+
+def story_frames(path: Path, length: float, last: bool):
+    """Look twice a second locally. Send three anchors and at most one unusually sparse frame."""
+    import cv2
+    cap = cv2.VideoCapture(str(path))
+    try:
+        fps = cap.get(cv2.CAP_PROP_FPS)
+        if not fps or fps <= 0:
+            raise TemplateError(f"Cannot inspect {path.name}")
+        end = max(0, length - (.35 if last else .08))
+        anchors = {round(t*fps) for t in (min(.25, length*.1), length*.55, end)}
+        samples = anchors | set(range(round(fps*.25), round(fps*end), max(1,round(fps/2))))
+        selected, sparse = {}, None
+        i = -1
+        for index in sorted(samples):
+            while i < index:
+                if not cap.grab():
+                    raise TemplateError(f"Incomplete render for {path.name}")
+                i += 1
+            ok, raw = cap.retrieve()
+            if not ok:
+                raise TemplateError(f"Unreadable frame in {path.name}")
+            h,w = raw.shape[:2]
+            thumb = cv2.resize(raw,(520,round(520*h/w)),interpolation=cv2.INTER_AREA)
+            # Contrast is a shortlist signal, never a verdict on a minimalist design.
+            grey = cv2.cvtColor(thumb,cv2.COLOR_BGR2GRAY)
+            score = float(grey[:round(.84*len(grey))].std())
+            if index in anchors:
+                selected[index] = (score,thumb)
+            elif min(abs(index-a) for a in anchors) > .3*fps and (sparse is None or score<sparse[0]):
+                sparse = score,index,thumb
+        if sparse and sparse[0] < .62*max(s for s,_ in selected.values()):
+            selected[sparse[1]] = sparse[0],sparse[2]
+        return [(i/fps,Image.fromarray(cv2.cvtColor(thumb,cv2.COLOR_BGR2RGB))) for i,(_,thumb) in sorted(selected.items())]
+    finally:
+        cap.release()
 
 
 def review(job: Job) -> dict[str, Any]:
@@ -743,28 +781,30 @@ def review(job: Job) -> dict[str, Any]:
     tiles: list[tuple[Image.Image, str]] = []
     with tempfile.TemporaryDirectory(prefix="hf-voice-review-") as tmp:
         work = Path(tmp)
-        for scene in timeline(job):
+        scenes = timeline(job)
+        for scene in scenes:
             doc = json.loads(_scene_file(job, scene).read_text(encoding="utf-8"))
             length = scene.end - scene.start
             if kind_of(job, scene) == "screen":
-                tiles.append((_frame_of_screen(job, scene, doc), f"{scene.id} screen"))
+                marks = [doc.get("ring") or {}, *(doc.get("callouts") or [])]
+                samples = {(m["at"]+min(length,m["end"]))/2 for m in marks
+                           if 0<=m.get("at",-1)<min(length,m.get("end",0)) and m.get("show",True)}
+                for at in sorted(samples)[:3] or [length/2]:
+                    frame = _frame_of_screen(job, scene, doc, at)
+                    frame.thumbnail((520,1040))
+                    tiles.append((frame, f"{scene.id} {at:.1f}s screen"))
                 continue
-            for share in (0.55, 0.93):
-                at = length * share
-                shot = work / f"{scene.id}-{share}.png"
-                subprocess.run([config.tool("ffmpeg"), "-v", "error", "-y", "-ss", f"{at:.2f}", "-i",
-                                str(store.job_dir(job.id) / "renders" / f"{scene.id}-{ORIENT[ratio]}.mp4"), "-frames:v", "1", str(shot)], check=True)
-                with Image.open(shot) as im:
-                    tiles.append((im.convert("RGB"), f"{scene.id} {at:.1f}s"))
+            path = store.job_dir(job.id) / "renders" / f"{scene.id}-{ORIENT[ratio]}.mp4"
+            for at, frame in story_frames(path,length,scene is scenes[-1]):
+                tiles.append((frame, f"{scene.id} {at:.1f}s"))
         for n in range(0, len(tiles), 9):
             _sheet(tiles[n:n + 9], work / f"frames-{n // 9 + 1}.png", cols=3, tile_w=520)
-        for shot in work.glob("*-0.*.png"):  # only the labelled sheets are left to read
-            shot.unlink()
         beats = [{"id": s.id, "kind": s.template, "start": s.start, "end": s.end, "brief": s.data.get("brief")} for s in job.plan.scenes]
         sheets = ", ".join(sorted(p.name for p in work.glob("frames-*.png")))  # Claude can read files but not list them
         prompt = "\n\n".join([REVIEW_BRIEF, f"Image files to read: {sheets}", "The beats:", json.dumps(beats, ensure_ascii=False),
                                "What is said (seconds):", _srt(job.captions)])
-        return ask_claude(job.id, "voice review", _text("lessons.md"), prompt, REVIEW_SCHEMA, work, True)
+        found = ask_claude(job.id, "voice review", _text("lessons.md"), prompt, REVIEW_SCHEMA, work, True)
+        return {**found, "sample_count":len(tiles)}
 
 
 def scene_results(job: Job) -> list[RenderResult]:

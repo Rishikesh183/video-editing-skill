@@ -7,6 +7,9 @@
     "assets_needed"
   ],
   "properties": {
+    "camera_position": {"type":"string","enum":["","bottom","top"],"description":"Half Screen vertical camera position. Default bottom. Respect requests to swap, including on revision. Empty for other styles."},
+    "caption_preset": {"type": "string", "enum": ["auto", "none", "paper_mark", "signal_type", "punch", "soft_rise", "boxed", "clean"]},
+    "genre": {"type": "string", "enum": ["tutorial", "history", "sports", "hype", "interview", "other"]},
     "caption_edits": {
       "type": "array",
       "description": "English caption corrections keyed by original 1-based SRT cue. Keep all digits and their order.",

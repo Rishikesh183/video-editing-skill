@@ -63,6 +63,9 @@ class CaptionEdit(BaseModel):
 
 
 class Plan(BaseModel):
+    camera_position: Literal["", "top", "bottom"] = ""
+    caption_preset: Literal["", "auto", "none", "paper_mark", "signal_type", "punch", "soft_rise", "boxed", "clean"] = ""
+    genre: str = ""
     caption_edits: list[CaptionEdit] = Field(default_factory=list)
     story: str = ""  # the planner's editor notes (beats and pictures), written before the scenes
     theme: str = ""  # voice videos: colour theme picked to fit the script (voice.THEMES)
@@ -95,6 +98,7 @@ class Job(BaseModel):
     tightened: str = ""  # what tightening removed, for the app (empty until it ran)
     cut_points: list[float] = Field(default_factory=list)  # seconds on the tightened take where something was cut
     review: dict | None = None  # last self-review: {summary, edit_issues, photo_issues, round}
-    style: str = ""  # planner/styles/<style>.md to follow; empty = the house style
+    withheld_photos: dict[str, str] = Field(default_factory=dict)  # rejected slot -> reason, until replacement
+    style: str = ""  # talking composition (empty = Auto) or a voice-specific look
     pace: Literal["auto", "measured", "quick"] = "auto"
     mode: Literal["talking", "voice"] = "talking"  # voice = a voice recording only; the whole picture is generated

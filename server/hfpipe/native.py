@@ -13,12 +13,12 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable
 
-from . import board, decor, halfscreen, qa
+from . import board, decor, direction, halfscreen, qa
 from .models import Scene
 
 NATIVE_FULLFRAME = {"photo-full", "photo-behind", "photo-frames", "text-punch", "stat-count", "split", "news-cards",
-                    board.BOARD}
-NATIVE_OVERLAY = {"photo-overlay", "headline", "player-cutout"} | qa.QA_TEMPLATES | halfscreen.TEMPLATES
+                    board.BOARD} | direction.FULL
+NATIVE_OVERLAY = {"photo-overlay", "headline", "player-cutout"} | qa.QA_TEMPLATES | halfscreen.TEMPLATES | direction.OVERLAYS
 TEXT_MOMENTS = {"text-punch", "stat-count", "headline", board.BOARD}  # big on-screen text: captions step aside
 VIDEO_ID = "video-src"
 SECOND = 1_000_000
@@ -62,6 +62,7 @@ class Media:
     subject: Callable[[str], Box | None] = lambda source_id: None  # biggest face on a photo source (photo fractions)
     cutout_file: Callable[[str], Path | None] = lambda slot: None  # photo slot -> background-removed PNG on disk
     photo_file: Callable[[str], Path | None] = lambda slot: None  # photo slot -> the photo on disk
+    occupied: list[tuple[int, int, Box]] = field(default_factory=list)
 
 
 @dataclass
@@ -266,7 +267,16 @@ def _font(font: str, size: int) -> Any:
     key = (font, size)
     if key not in _font_cache:
         name, variation = _FONT_FILES.get(font, _FONT_FILES[HEAD])
-        f = ImageFont.truetype(str(config.TEMPLATES / "_shared" / "fonts" / name), size)
+        file = config.TEMPLATES / "_shared" / "fonts" / name
+        if font == "kanit_italic":
+            kanit = config.ROOT.parent / "cut-agent/app/src/main/assets/fonts/Kanit-ExtraBoldItalic.ttf"
+            if kanit.is_file():
+                file, variation = kanit, None
+        if font == "playfair":
+            playfair = config.ROOT.parent / "cut-agent/app/src/main/assets/fonts/PlayfairDisplay.ttf"
+            if playfair.is_file():
+                file, variation = playfair, b"Bold"
+        f = ImageFont.truetype(str(file), size)
         if variation:
             try:
                 f.set_variation_by_name(variation)
@@ -657,6 +667,58 @@ def _height(media: Media, source_id: str, width: float) -> float:
     w, h = media.size(source_id)
     cw, ch = media.canvas
     return width * cw / ch * (h / w if w else 1.0)
+
+
+def _beside(scene: Scene, start: int, end: int, portrait: bool, media: Media):
+    """Only use the supplied alpha channel. Check a whole pair before reserving either position."""
+    from PIL import Image
+    d = scene.data
+    slots = d.get("players") or [d.get("photo")]
+    times = d.get("at", [])
+    if not isinstance(times, list):
+        times = [times]
+    if not isinstance(slots, list) or not 1 <= len(slots) <= 2:
+        return None, "choose one or two transparent pictures"
+    result = Moment()
+    pending = []
+    for i, slot in enumerate(slots):
+        path = media.photo_file(slot) if isinstance(slot, str) and slot else None
+        if not path:
+            return None, "supply a transparent PNG or keep the camera clear"
+        with Image.open(path) as im:
+            lo, hi = im.convert("RGBA").getchannel("A").getextrema()
+            aspect = im.height/im.width
+            if lo > 24 or hi < 160:
+                return None, "picture needs a transparent background"
+        try:
+            at = round(float(times[i])*1e6) if times else start
+        except (IndexError, ValueError, TypeError, OverflowError):
+            return None, "check the word cues for each picture"
+        if at < start or at > end-350_000 or (i and at <= pending[-1][0]):
+            return None, "stagger both pictures on their named cues"
+        ratio = media.canvas[0]/media.canvas[1]*aspect
+        width = min(.315 if portrait else .245, (.285 if portrait else .43)/ratio)
+        height = width*ratio
+        cy = .405 if portrait else .46
+        blocked = [media.face(at, end) or TYPICAL_FACE]
+        blocked.extend(box for a,b,box in media.occupied+pending if a < end and b > at)
+        side = .045+width/2
+        options = (side, 1-side) if d["place"]=="cutout_left" else (1-side, side)
+        for x in options:
+            box = x-width/2, cy-height/2, x+width/2, cy+height/2
+            if all(box[2]+.035<=l or box[0]-.035>=r or box[3]+.035<=t or box[1]-.035>=b
+                   for l,t,r,b in blocked):
+                break
+        else:
+            return None, "both sides blocked, keep the camera clear or use a cutaway"
+        pending.append((at,end,box))
+        result.images.append(dict(id=f"pc-{scene.id}-{i}", sourceId=media.still("side-"+slot,path),
+                                  startUs=at, endUs=end, x=x, y=cy, width=width,
+                                  keys=[dict(timeUs=0, scale=.77, opacity=0., easing="ease_out"),
+                                        dict(timeUs=220_000, scale=1., opacity=1.)],
+                                  exit=dict(preset="fade",durationUs=120_000)))
+    media.occupied.extend(pending)
+    return result, ""
 
 
 def _player_cutouts(scene: Scene, start: int, end: int, portrait: bool, media: Media,
@@ -1107,6 +1169,8 @@ def build(scene: Scene, start: int, length: int, portrait: bool, aspect: float, 
         return block, ""
 
     if kind == "player-cutout":
+        if data.get("place") in ("cutout_left", "cutout_right"):
+            return _beside(scene, start, end, portrait, media)
         m = _player_cutouts(scene, start, end, portrait, media)
         return (m, "") if m.images else (None, "player photos missing")
 

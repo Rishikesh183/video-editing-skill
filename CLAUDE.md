@@ -10,7 +10,7 @@ exports a CutAgent project bundle the phone imports. README.md is the full manua
   optional review), `planner.py` / `review.py` / `voice.py` the Claude calls, `export.py` builds the phone project
   (clips, layers, titles, joins, captions, text layout), `native.py` app-native moments (titles, straps, cut-outs),
   `render.py` HyperFrames scenes, `sfx.py` sound effects, `tighten.py` pauses/retakes, `usage.py` plan-limit tracking,
-  `plan.py` plan cleanup + photo rules, `halfscreen.py` / `board.py` / `qa.py` / `presenter.py` the styles.
+  `plan.py` plan cleanup + photo rules, `photo.py` the photo editor's content call (cached; edits stay on the phone), `halfscreen.py` / `board.py` / `qa.py` / `presenter.py` the styles.
 - `planner/`: prompts. `system.md` (templates + photo rules), `styles/<style>.md`, `voice/` (voice videos and
   `voice/looks/`), `lessons.md` = the creator's standing preferences (read by every plan and review).
 - `templates/`: HyperFrames scene templates (`_voice/kit.css|js` for voice looks). `validator/`: builds CutAgent's own
@@ -92,8 +92,8 @@ That edit was planned by the agent (Claude via `claude -p`) and exported by this
   `board._times` accepts all three.
 
 ## App limits that shape exports
-- Per project: images <= 32 (`Timeline.kt`), titles <= 200, at most 8 image + text layers on screen at once
-  (`export.MAX_LAYERS`). Over 32 images, export drops decorations first (`dc-`, `sg-slots-`, `sg-dim-`, `sg-stamp-`),
+- Per project: images <= 64 including up to 32 videos (`Timeline.kt`), titles <= 200, at most 8 image + text layers on screen at once
+  (`export.MAX_LAYERS`). Over 64 images, export drops decorations first (`dc-`, `sg-slots-`, `sg-dim-`, `sg-stamp-`),
   then the LAST images: prefer titles over baked PNGs for anything repeated per moment.
 - Titles support font, colour, plate (`decoration.background`, padding, cornerRadius), rotation, wrapWidth,
   alignment, entrance/exit presets, counters.

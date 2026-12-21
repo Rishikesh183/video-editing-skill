@@ -1,0 +1,1 @@
+Ink • Let a quiet paper field and one expressive brush stroke carry a memory. Set the year or place against the name. Hold a complete thought before the turn. Keep negative space. Avoid rapid stat lists.

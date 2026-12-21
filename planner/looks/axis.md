@@ -1,0 +1,1 @@
+Axis • Identify one shared metric and unit in the title. Keep sides in order. Use two plain numeric values only for comparable measures. Avoid graphing cricket scores like 52/1, dates, ambiguous overs or mixed units. Reveal each on its cue. No invented delta or winner.

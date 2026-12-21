@@ -9,8 +9,29 @@ Restart the server after active jobs finish. **News post** uses the existing ser
 - `POST /press/plan` takes form field `story` and returns an editable design. The planner reads the news text. Photos stay out of the planner prompt.
 - `POST /press/render` takes form field `design` as JSON, optional `photo` and optional `job_id` for that job's cover picture. It returns a base64 JPEG. Proofs are stateless. Manual proofing and layout changes spend no planner calls.
 - SEO writes `thumbnail-landscape.jpg` and `thumbnail-portrait.jpg` in the job directory. The authenticated routes are `GET /jobs/{id}/thumbnail/landscape` and `GET /jobs/{id}/thumbnail/portrait`. Rewrite old upload copy once to add the covers. Thumbnail errors leave the upload text available.
+- The same SEO call selects a roundup, comparison, feature or figure. It gets approved scene headings and checks local photo availability after replans. The renderer in `server/hfpipe/covers.py` uses the motion palette and up to three existing photos. For a split cover, separate labels in `detail` with ` · ` in photo order. The phone sends back the design version and job ID for proofs. The server looks up the matching photo slots in that job's saved SEO data. A replacement upload replaces the entire group. Existing covers keep the previous renderer until Rewrite.
+
+## Photo editor in CutAgent 0.46.0
+
+Home -> **Photo editor**. A layer editor on the phone (text, photos, boxes, circles; drag, pinch, rotate, centre snap,
+undo/redo, layers with hide/lock/order, fonts with real variable weights, `{word}` accent colour, text plates, photo
+grade presets and sliders, fades, film grain, 4:5 / 1:1 / 9:16 / 16:9). Save JPG writes the full-size post to
+Pictures/CutAgent with the same renderer as the preview.
+
+- **Edit with AI**: paste news, stats or a public X link and add up to 3 photos (top player first).
+  `POST /photo/plan` (form `story`, optional `fresh`) asks Claude (Sonnet, `HF_PHOTO_EFFORT` default `low`, no tools,
+  prompt `planner/photo-post.md`) for content only: tags, headline with one `{italic}` word, name, hero number, up to 4
+  stats, ball-by-ball, footer, accent + base colours, and the maths for any derived number. Photos never leave the phone.
+  The answer is cached per story in `data/photo-cache/`, so the same text again costs nothing.
+- The phone lays the content out with the editorial template (`photo/PhotoDoc.kt` `Editorial`): photo in the top 65%
+  faded into the base colour, Android's on-device face detector sets the crop focus, DM Serif headline, Anton hero
+  with the slash in the accent, Inter labels, thin-line stat grid, 46 px ball circles (wickets in the accent), tiny footer.
+- Every edit after that is local: no server call and no Claude call. **Template, no AI** and **Blank canvas** work offline.
+- Posts are saved in the app (`files/photo-posts/<id>/`) and listed under Recent.
 
 ## Video editing
+
+Auto reads neighbouring lines before choosing a `creator-stack` overlay. White player cards use `treatment: "card"` with `purpose: "lineup"` or `"player_stat"`. A known lineup `position` and `total` enable the progress strip. Use `treatment: "clipping"` with `mood: "story"`, `"opinion"` or `"news"` for a darkened shot and a paper highlight. Both take `name`, optional `photo`, immediate `detail` and a `value` with its absolute cue `at`. The phone imports editable layers. The separate `creator-scene` option `presenter: "card"` puts the speaker in a window on a graphic.
 
 Your PC is the brain, your phone is the remote. In the CutAgent editor, **AI graphics** sends the talking
 video and its captions to this server. Claude Code (your Pro plan) plans graphic scenes using only numbers
@@ -150,17 +171,19 @@ For explainers where you record only your voice. **Home → Voice video** in the
 
 1. Pick the recording. The app makes a project and generates captions with your caption service; tap **Add captions**.
 2. The AI screen opens. Add a script if you have one (it fixes names and spellings), choose 16:9 or 9:16, send to the PC.
-3. Claude plans the beats, picks colours for the script and lists the images it needs. Add them, or skip one: a
-   screen without its image becomes an animated scene.
+3. Claude plans the beats and requests real pictures for the hook and relevant subjects. All four looks support photos.
+   Skipped screenshots become animated scenes. The author gets one retry if a scene ignores every supplied photo.
+   A missing alternate photo can reuse the original under the filename the author expects.
 4. **Make the video**: Claude writes each scene, the PC renders it, Claude looks at frames of the result and fixes what
    it finds once. About a minute per scene. Then import: scenes, voice, captions, sounds and music are all editable.
 
 Claude plans and writes through Claude Code on your plan; ChatGPT is not used for this mode (model: `HF_VOICE_MODEL`,
 default `HF_PLANNER_MODEL`). Every call shows on the dashboard. Measured on Sonnet with a Pro plan: a 44 s video took 4% of the 5-hour limit (about $0.43 API-equivalent), a 1:49 video about $0.92.
 
-- Screenshots and photos get a camera move with a ring and callouts. They can be messy: Claude crops tabs and taskbars.
+- Screenshots hold a fixed crop. Rings and short callouts appear on the spoken detail. The renderer ignores old camera moves on re-export. Screen joins use clean cuts.
+- The voice author chooses emphasis by subject. Keep a photo still, underline a claim with `KIT.mark`, fade in a label with `KIT.fade`, draw a diagram connection or fill a comparison bar once. The scene checker rejects common zoom, overshoot and loop instructions. Only a closing graphic fades out. Local sampling checks twice a second. The AI gets early, middle and late views, plus up to one unusually sparse frame per graphic. Screenshots are checked while their annotations are visible.
 - Colour themes are in `voice.THEMES`. Sounds are clicks, ticks and pops (`voice.SOUNDS`), no whooshes.
-- Briefs: `planner/voice/` (`system.md` plan, `author.md` + `example.md` scenes, `screen.md` camera, `lessons.md` your
+- Briefs: `planner/voice/` (`system.md` plan, `author.md` + `example.md` scenes, `screen.md` crops and annotations, `lessons.md` your
   standing preferences; **Remember this** adds to it). Scene kit: `templates/_voice/`. Scenes are saved in
   `data/jobs/<id>/voice/`, and only those whose brief, timing, words, theme or images changed are rewritten.
 - The text limit of 200 captions fits about 7 minutes of speech.
@@ -184,11 +207,7 @@ whole percent, and anything else on the same Claude account during the job count
   the clip playing at each frame, so joins never rebuild. Stills with frames, shadows, colour looks or flips are baked
   into their overlay texture once, on a background thread (`TimedPhoto` / `PhotoBake`). While playing, the editor UI
   updates 25 times a second instead of every display frame (it was using a full CPU core and the preview's GPU).
-- **Joins** (`export.py`): zoom punch into a graphic, flash zoom into a photo reveal, whips out of graphics and between them.
-  Every whip runs left (one "current", never ping-pong) and a film keeps to these three join types, after HyperFrames'
-  motion doctrine. `GLITCH_EVERY = N` brings back a glitch cut on every Nth graphic-to-graphic join. Jump zooms stay hard
-  cuts, and so does the creator shrinking into a picture. Voice scenes follow the motion rules in `planner/voice/author.md`
-  (no idle wobble, stillness before a payoff, one direction, transforms only, official GSAP practice).
+- **Joins** are clean cuts for faceless videos and current Auto plans. Auto holds the speaker card and photos steady through the reveal. Legacy template projects retain their previous transition presets in `export.py`. Voice scenes follow `planner/voice/author.md`.
   The Punch pack is shader-only and runs half its length each side of the cut, so it adds no stream and moves no timing. New
   presets need the validator rebuilt: `cd validator; .\gradlew.bat installDist -q`.
 
@@ -197,21 +216,16 @@ whole percent, and anything else on the same Claude account during the job count
 - **Lessons** (`planner/lessons.md`): the creator's standing preferences, read by every plan and review. Tick
   **Remember this for all future videos** on a re-plan note (or `POST /lessons`) to add one.
 - **Update plan** revises the current plan (keeps what works) instead of planning from scratch.
-- **Self-review** runs when you tap **Review & fix on PC** (set `HF_AUTO_REVIEW=1` in `.env` to run it after every render;
-  it is off by default because its fix round re-plans and re-renders, which looked like a loop). The planner
-  looks at one frame per scene of the PC preview (still frames, it does not watch the video) and at the uploaded photos, and
-  lists concrete defects (overlaps, wrapped text, wrong-team photos, screenshots, empty frames). If it finds any it fixes
-  exactly those in one revise + re-render pass and looks again. A look costs under 1% of the 5-hour limit, and a fix round
-  about 2-3% more, because the plan is written out again.
-- **Styles** (`planner/styles/*.md`): editing styles learned from reference videos, picked per job in the
-  app. Make one with `uv run --project server python scripts/learn_style.py ref.mp4 --name my-style`.
+- **Check visuals and fix issues** opts into a visual check when rendering a talking video. You can also run it later with **Review & fix on PC**. The selected planner sees contact sheets from the PC preview and uploaded photos. Each pass samples up to 60 frames across the requested ratios, prioritising camera transitions, cuts, comparison reveals and coverage of the entire edit. A correction is limited to flagged scenes, photos and caption cues, with at most one revision and recheck. Replace rejected photos in their existing slots and render again. A failed review preserves the original bundle. Extra AI calls use the selected subscription. The Android choice sends `visual_review=true` or `false` to the render endpoint. Older clients that omit the option retain the Claude-only `HF_AUTO_REVIEW` default.
+- **Talking videos** offer Auto, Half-screen and Creator + graphics. See [art direction](planner/ART-DIRECTION.md)
+  for the optional guides and the renderer. Other saved style files remain available to existing jobs.
 - **Tighten pauses & retakes** (app checkbox, ticked by default): cuts long silences, filler lines and retakes before
   planning. A retake is a restarted sentence (even reworded a little) or a repeated statement; the later attempt is kept.
   Every cut changes the framing (wide <-> close) so it reads as a deliberate jump cut, with a short audio fade.
 - **Thinking**: plans, scenes and reviews run on Opus at high effort (`HF_PLANNER_MODEL`, `HF_PLANNER_EFFORT`: low ... max),
   falling back to Sonnet (`HF_FALLBACK_MODEL`). Expect several times the limit use of a Sonnet plan.
 
-## Styles and looks added from the creator's training videos (2026-11-08)
+## Earlier styles and looks from the creator's training videos (2026-11-08)
 
 - **Speaking circle in graphics** (`presenter.py`, `config.PRESENTER`, on by default): after a HyperFrames scene renders,
   the creator's own footage for that span is cut to a head-and-shoulders circle with a red ring and composited in. A
@@ -225,7 +239,7 @@ whole percent, and anything else on the same Claude account during the job count
   questions share one pair of folders; under this style the face shot never zooms (the board sits on his chest).
 - **Photo story look for voice videos** (`voice.LOOKS`, `planner/voice/looks/photo-story-*.md`): faceless cricket
   stories over photos. Two new themes (`floodlit`, `headline`), kit parts `.bleed .card-photo .kicker .headline
-  .giant .tile .pill .track/.bar .credit`, `KIT.push` and `KIT.bar`. Photo stories ask for fresh photos
+  .giant .tile .pill .track/.bar .credit`, `KIT.mark` and `KIT.bar`. Photo stories ask for fresh photos
   for every video. Chosen on the phone's voice
   screen ("Look"), sent as the job's `style`.
 - **Stat board** (`board.py`, template `stat-board`, style `planner/styles/stats-board.md`): the format for ratings,
@@ -235,8 +249,8 @@ whole percent, and anything else on the same Claude account during the job count
   into the video; `hot` = red rating line). Boards cut straight to each other; captions step aside. The planner
   uses it for any ratings/stats run, with or without the style.
 - **Half-screen style** (`halfscreen.py`, style `planner/styles/half-screen.md`, from `training_videos/half-head.mp4`):
-  the creator never leaves the screen. A landscape take sits in a framed 16:9 window across the top (captions small,
-  inside its bottom edge); a vertical take sits in a ringed circle. Below is the "stage": one designed backdrop for
+  In portrait output, both camera orientations fill the bottom half with square edges. Compact captions sit on the
+  seam. Ask for video on top to switch the halves. The graphics area uses a designed backdrop for
   the whole video (gradient, light pooling at the bottom, grain, dust) in a theme picked by the planner
   (`plan.theme`: pitch, navy, crimson, night, royal), with stage moments filling it back to back: `stage-title`
   (name in two Anton lines + cut-out + stamp + pill), `stage-photos` (cards dropping into dashed slots on their
@@ -246,13 +260,12 @@ whole percent, and anything else on the same Claude account during the job count
   window composited in (`halfscreen.composite`). No joins/transitions in this style; full-frame native moments and
   face overlays are skipped with a warning. Samples: `data/trials/half-screen-sample-*.mp4`.
 - **Faceless looks** (voice videos, `voice.LOOKS`): `trade-story` (from `training_videos/hardik-trade.mp4`:
-  team-tinted full-bleed photos, date pill, spaced kicker over a gold italic headline with sparks, dark info card
-  with accent stripe and counted stat, chapter tracker, results dots, YES/NO) on the new `trade` theme, and
+  team-tinted full-bleed photos, date pill, spaced kicker over a gold italic headline, dark info card
+  with accent stripe and a timed figure, chapter tracker, results dots, YES/NO) on the `trade` theme, and
   `stat-story` (from `naman-dhir-chase.mp4`: darkened photos, white + one orange accent, Anton heading, giant
   numbers, dot grids `KIT.grid/KIT.light`, vertical bars, ranked lists, two-player halves; captions in Anton).
   Kit parts in `templates/_voice/kit.css` (`.tint .bw .deep .datepill .spaced .gold .infocard .tracker .results
-  .qbox .yes/.no .heading .big .caps .dotgrid .vbars .rank .halves`) and `KIT.sparks/grid/light`. Phone: the voice
-  screen's Look row has "Trade card" and "Stat story" (app code changed, needs a rebuild).
+  .qbox .yes/.no .heading .big .caps .dotgrid .vbars .rank .halves`) and `KIT.grid/light`. The phone's Look row includes Trade card and Stat story.
 - **Type and spacing** (Nov 2026 feedback "font style, spacing and alignment looked odd"): headline lead-ins are
   Anton like their payoff (no more Montserrat over Anton), the payoff is at least 1.6x the lead-in; the app draws
   every title with a per-font line height (`FontBook.lineSpacing`: Anton 0.78, Montserrat 0.9), so two-line Anton

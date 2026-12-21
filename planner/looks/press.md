@@ -1,0 +1,1 @@
+Press • Pair a source or date with a concise statement. Prefer one thought in sentence case. Credit the speaker and distinguish reported claims from confirmed facts. Use quotation marks only for a verified direct quote.

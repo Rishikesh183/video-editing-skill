@@ -1,6 +1,9 @@
 """Long-running steps, run one at a time on a single background worker."""
 
 import logging
+import shutil
+import tempfile
+from pathlib import Path
 import traceback
 from concurrent.futures import ThreadPoolExecutor
 
@@ -115,15 +118,18 @@ def render_and_export(job_id: str, done: str = "rendered") -> None:
         _fail(job_id, e)
 
 
-def render_and_review(job_id: str) -> None:
-    """Render, then look at the result before the creator does. A failed look never costs them the finished edit."""
-    render_and_export(job_id)
+def render_and_review(job_id: str, visual_review: bool | None = None) -> None:
+    """Explicit phone choice wins. Older clients keep the original server default."""
+    before = store.load(job_id)
+    requested = visual_review is True and before.mode == "talking"
+    if requested:
+        render_and_export(job_id, done="reviewing")
+    else:
+        render_and_export(job_id)
     job = store.load(job_id)
-    if job.mode == "voice" or job.status != "rendered" or job.provider != "claude":  # voice videos review inside produce
+    if job.mode == "voice" or job.status == "error":
         return
-    if job.review is not None:  # already looked at this plan: rendering again after adding photos must not loop
-        return
-    if not config.AUTO_REVIEW:  # off until the fix round stops re-planning: "Review & fix on PC" runs it on demand
+    if not requested and (visual_review is False or not config.AUTO_REVIEW or job.provider != "claude" or job.review is not None):
         return
     review_job(job_id, True)
     job = store.load(job_id)
@@ -135,6 +141,7 @@ def render_and_review(job_id: str) -> None:
 def review_job(job_id: str, fix: bool = True) -> None:
     """Look at the rendered edit and the photos; with `fix`, revise the plan for exactly the listed defects,
     re-render, and look once more. One round only: anything still listed is left for the creator."""
+    original = store.load(job_id)
     try:
         job = store.load(job_id)
         if job.mode == "voice":  # scenes are re-checked and fixed, and the project exported again
@@ -143,27 +150,59 @@ def review_job(job_id: str, fix: bool = True) -> None:
                 voice.produce(job_id)
             return
         job = set_status(job, "reviewing")
-        with usage.metered(job_id, "review"):
+        with usage.metered(job_id, "review"), tempfile.TemporaryDirectory(dir=store.job_dir(job_id)) as tmp:
             found = review.review(job, review.bundle_for(job))
             found["round"] = 1
             notes = review.fix_notes(found)
-            if fix and found.get("edit_issues"):
-                # The job says "reviewing" through the whole fix round: an in-between "planned" made the app stop
-                # waiting and show Render graphics with no import buttons while the PC was still working (2026-11-23).
-                plan(job_id, notes, True, "", True, done="reviewing")
-                if store.load(job_id).status == "error":
-                    return
-                render_and_export(job_id, done="reviewing")
-                job = store.load(job_id)
-                if job.status == "error":
-                    return
-                found = review.review(job, review.bundle_for(job))
-                found["round"] = 2
+            if fix and notes:
+                backups = {}
+                try:
+                    # Keep the app polling through the repair. Restore the importable zip on any failure.
+                    if found.get("edit_issues"):
+                        plan(job_id, notes, True, "", True, done="reviewing")
+                    job = store.load(job_id)
+                    if job.status == "error":
+                        raise RuntimeError(job.error)
+                    if original.plan and job.plan:
+                        job.plan = review.restrict_fixes(original.plan, job.plan, found)
+                        slots={a.slot for a in original.plan.assets_needed}
+                        job.withheld_photos.update({i["slot"]:i["problem"] for i in found["photo_issues"] if i["slot"] in slots})
+                        if job.plan == original.plan and job.withheld_photos == original.withheld_photos:
+                            original.status, original.review = "rendered", found
+                            store.save(original)
+                            return
+                        store.save(job)
+                    for rel in original.exports.values():
+                        path = store.job_dir(job_id) / rel
+                        if path.exists():
+                            backups[path] = shutil.copyfile(path, Path(tmp)/path.name)
+                    render_and_export(job_id, done="reviewing")
+                    job = store.load(job_id)
+                    if job.status == "error":
+                        raise RuntimeError(job.error)
+                    checked = review.review(job, review.bundle_for(job))
+                    if len(checked["edit_issues"])+len(checked["photo_issues"]) > len(found["edit_issues"])+len(found["photo_issues"]):
+                        original.review = found
+                        raise RuntimeError("More issues after revision. Kept the original edit.")
+                    found = {**checked, "round":2}
+                    for slot,problem in job.withheld_photos.items():
+                        if not any(i["slot"]==slot for i in found["photo_issues"]):
+                            found["photo_issues"].append({"slot":slot,"problem":"Replace this photo. "+problem})
+                except Exception:
+                    for path,backup in backups.items():
+                        Path(backup).replace(path)
+                    raise
         job = store.load(job_id)
         job.review, job.status = found, "rendered"
         store.save(job)
     except Exception as e:  # noqa: BLE001
-        _fail(job_id, e)
+        if original.mode == "talking" and original.exports:
+            log.exception("Review failed for %s",job_id)
+            original.status = "rendered"
+            original.error = (original.error + " Visual review incomplete. Original render kept. " + str(e)[-200:]).strip()
+            store.save(original)
+        else:
+            _fail(job_id, e)
 
 
 def submit(fn, *args) -> None:

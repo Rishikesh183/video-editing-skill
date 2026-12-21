@@ -37,15 +37,16 @@ def _kit(tmp_path, canvas=(1080, 1920), aspect=16 / 9, photos=True):
     return kit, stills
 
 
-def test_landscape_take_gets_a_band_vertical_take_a_circle():
-    band = hs.layout((1080, 1920), 16 / 9)
-    circle = hs.layout((1080, 1920), 9 / 16)
-    assert not band.circle and circle.circle
-    for lay in (band, circle):
-        assert lay.window[3] < lay.stage[1] < lay.stage[3] <= 0.9  # the stage is below the window, above the Shorts UI
-    # the band is 16:9 on the canvas
-    x0, y0, x1, y1 = band.window
-    assert abs((x1 - x0) * 1080 / ((y1 - y0) * 1920) - 16 / 9) < 0.01
+def test_portrait_is_flush_for_both_source_orientations(tmp_path):
+    for aspect in (9 / 16, 16 / 9):
+        lay = hs.layout((1080, 1920), aspect)
+        assert not lay.circle and lay.window == (0, .5, 1, 1)
+        assert 0 < lay.stage[1] < lay.stage[3] < lay.caption_y == .5
+        for theme in ("pitch", "teal", "claret"):
+            with Image.open(hs.stage_png(theme, lay, tmp_path)) as image:
+                alpha = image.getchannel("A")
+                assert alpha.crop((0,0,1080,960)).getextrema() == (255,255)
+                assert alpha.crop((0,960,1080,1920)).getextrema() == (0,0)
 
 
 def test_footage_fills_the_window_without_a_gap():
@@ -68,7 +69,7 @@ def test_stage_png_has_a_transparent_window_and_an_opaque_stage(tmp_path):
     w, h = im.size
     cx, cy = round((lay.window[0] + lay.window[2]) / 2 * w), round((lay.window[1] + lay.window[3]) / 2 * h)
     assert im.getpixel((cx, cy))[3] == 0
-    r, g, b, a = im.getpixel((w // 2, round(h * 0.95)))
+    r, g, b, a = im.getpixel((w // 2, round(h * 0.45)))
     assert a == 255 and g > r and g > b  # the green stage
 
 
@@ -205,3 +206,70 @@ def test_text_only_moment_sits_in_the_middle_of_the_stage(tmp_path):
     middle = (min(ys) + max(ys)) / 2
     assert abs(middle - (y0 + y1) / 2) < 0.06  # centred, not stuck at the top with an empty half below
     assert max(t["size"] for t in titles) > 52  # bigger type than the 52 used beside a photo
+
+
+def test_caption_and_paper_ink_have_explicit_android_decoration(tmp_path):
+    kit, _ = _kit(tmp_path)
+    caption = hs.caption_style(kit.lay)
+    assert caption["decoration"]["backgroundOpacity"] >= .9
+    assert caption["decoration"]["strokeWidth"] == 0 and caption["decoration"]["shadow"] == "none"
+    data = dict(look="paper",title="The Pathirana catch",cards=[
+        dict(name="Frontline pacers",value="Already two",at=1.8),
+        dict(name="If fully fit",value="Very good pick",at=6.8)])
+    _, titles, _ = hs.build("stage-design","paper",data,0,8_000_000,kit)
+    assert len(titles)==5
+    assert all(t["decoration"]["shadow"]=="none" and t["decoration"]["strokeWidth"]==0 for t in titles)
+    assert titles[2]["startUs"]==1_800_000 and titles[4]["startUs"]==6_800_000
+
+
+def test_photo_has_reserved_space_even_with_extra_copy(tmp_path):
+    kit, files = _kit(tmp_path)
+    for position in ("top","bottom"):
+        kit.lay = hs.layout((1080,1920),.9,position)
+        for size in [(600,900),(1100,580)]:
+            photo = _photo(tmp_path,size=size)
+            for template, data in [
+                ("stage-number",dict(label="Pathirana",value="28",suffix=" CR",sub="Best pick")),
+                ("stage-text",dict(kicker="MI",text="All bought at",highlight="Base price"))]:
+                images,titles,_ = hs.build(template,"shot",{**data,"photo":"player"},0,4_000_000,kit)
+                hs.sequence_titles(titles,kit.lay)
+                assert len(images)==1 and images[0]["id"]=="sg-ph-shot"
+                shot=images[0]
+                height=hs._height(files[shot["sourceId"]],shot["width"],kit.lay.canvas)
+                assert kit.lay.stage[1]-.001 <= shot["y"]-height/2 < shot["y"]+height/2 <= kit.lay.stage[3]+.001
+                for title in titles:
+                    assert 0<=title["startUs"]<title["endUs"]<=4_000_000
+                    assert (title["x"]-title["wrapWidth"]/2 >= shot["x"]+shot["width"]/2 or
+                            title["y"]-.6*title["size"]/720 >= shot["y"]+height/2)
+                if template=="stage-text":
+                    assert titles[2]["startUs"]>=titles[1]["startUs"]
+
+
+def test_paper_photo_follows_its_own_row_without_an_extra_layer(tmp_path):
+    kit,files=_kit(tmp_path)
+    data=dict(look="paper",title="Selection",cards=[
+        dict(name="First",value="42",at=1),dict(name="Second",value="55",at=4,photo="second")])
+    images,titles,_=hs.build("stage-design","report",data,0,6_000_000,kit)
+    assert len(images)==2 and images[0]["endUs"]==images[1]["startUs"]==3_300_000
+    for i,image in enumerate(images):
+        with Image.open(files[image["sourceId"]]) as page:
+            pixel=page.getpixel((round(page.width*.8),round(page.height*.755)))
+            # The test portrait has a tan centre and a blue outer field.
+            assert (pixel in {(220,180,140),(30,90,200)}) == bool(i)
+    assert titles[-1]["wrapWidth"]<titles[1]["wrapWidth"]
+    kit.photo_file=lambda slot:None
+    _,absent,_=hs.build("stage-design","report",data,0,6_000_000,kit)
+    assert absent[-1]["wrapWidth"]==titles[1]["wrapWidth"]
+
+
+def test_paper_can_continue_a_named_action_shot_once():
+    price=Scene(id="price",start=0,end=4,mode="overlay",template="stage-number",
+                data=dict(label="Pathirana · MI",photo="pathirana_action"))
+    panel=Scene(id="paper",start=4,end=10,mode="overlay",template="stage-design",
+                data=dict(title="The Pathirana catch",look="paper",cards=[dict(name="Fit")]))
+    assert hs.hold_until_next([price,panel])[1].data["photo"]=="pathirana_action"
+    assert "photo" not in panel.data
+    again=price.model_copy(update={"id":"later","start":10,"end":14})
+    assert "photo" not in hs.hold_until_next([price,panel,again])[1].data
+    panel.data["title"]="Another player"
+    assert "photo" not in hs.hold_until_next([price,panel])[1].data

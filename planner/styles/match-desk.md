@@ -1,7 +1,8 @@
 # Match desk
 
 Use the half-screen layout throughout. The editor sets the deep teal field and lime accent automatically.
-Open with the decision at stake. Name both sides before showing them together. Use one stage-duel per genuine
+Open with the decision at stake. Name the metric first. Aim for nine characters per column line.
+Start each result at its own spoken cue and clear the pair together. Use one stage-duel per genuine
 comparison, with a single shared metric in the heading. Let the viewer read the gap. Use the exact forms
 spoken, including zeroes, decimals, economy and overs. Never convert overs to a decimal or infer a winner.
 

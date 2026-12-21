@@ -13,9 +13,9 @@ PAPER = "#FFF2DB"
 INK = "#071820"
 
 
-def field(name: str, lay: hs.Layout):
+def field(name: str, lay: hs.Layout, size=None):
     """A floodlit oval on the desk, a close-up of the ball seam for the feature."""
-    im = hs.backdrop(name, lay.canvas)
+    im = hs.backdrop(name, size or lay.canvas)
     w, h = lay.canvas
     marks = Image.new("RGBA", im.size)
     d = ImageDraw.Draw(marks)
@@ -106,7 +106,13 @@ def _side(path, name, width, height, accent):
         card.paste(_crop(path, width, cut), (0, 0))
     else:
         d.rectangle((0, 0, width, height), accent)
-        _ink(d, (.06*width, .25*height, .88*width, .5*height), name, hs.LABEL, INK)
+        words = name.split()
+        if len(name)>9 and len(words)>1:
+            split = min(range(1,len(words)),key=lambda i:abs(len(" ".join(words[:i]))-len(" ".join(words[i:]))))
+            for j, line in enumerate((" ".join(words[:split]), " ".join(words[split:]))):
+                _ink(d, (.09*width, (.20+.32*j)*height, .82*width, .28*height), line, hs.LABEL, INK)
+        else:
+            _ink(d, (.09*width, .28*height, .82*width, .44*height), name, hs.LABEL, INK)
         return card
     d.rectangle((0, cut, width, cut+stripe), accent)
     _ink(d, (.045*width, cut+stripe*3, width*.91, height-cut-stripe*5), name, hs.LABEL, PAPER)
@@ -116,7 +122,7 @@ def _side(path, name, width, height, accent):
 def _pair(kit, cards, width, height):
     paths = [_photo(kit, item) for item in cards]
     names = [str(item["name"]).strip().upper() for item in cards]
-    key = hs._key("duel3", names, [_stamp(p) for p in paths], width, height, kit.th["accent"])
+    key = hs._key("duel4", names, [_stamp(p) for p in paths], width, height, kit.th["accent"])
     dest = kit.workdir / f"duel-{key}.png"
     if not dest.exists():
         im = Image.new("RGB", (width, height), INK)
@@ -125,9 +131,10 @@ def _pair(kit, cards, width, height):
         d = ImageDraw.Draw(im)
         mid, y = width//2, height*.4
         d.line((mid, 0, mid, height), fill=INK, width=max(2, round(width*.01)))
-        r = round(min(width*.064, height*.115))
-        d.polygon([(mid-r, y-r*.77), (mid+r*1.22, y-r*.77), (mid+r, y+r*.77), (mid-r*1.22, y+r*.77)], fill=INK)
-        _ink(d, (mid-r*.78, y-r*.48, r*1.56, r*.96), "VS", hs.DISPLAY, PAPER)
+        if all(paths):
+            r = round(min(width*.064, height*.115))
+            d.polygon([(mid-r, y-r*.77), (mid+r*1.22, y-r*.77), (mid+r, y+r*.77), (mid-r*1.22, y+r*.77)], fill=INK)
+            _ink(d, (mid-r*.78, y-r*.48, r*1.56, r*.96), "VS", hs.DISPLAY, PAPER)
         im.save(dest)
     return kit.still(f"duel-{key}", dest)
 
@@ -220,6 +227,16 @@ def duel(sid, data, start, end, kit):
     ):
         # Never invent a missing score or crop a long one. Keep any usable names and photos.
         valid = [c for c in cards if isinstance(c, dict) and c.get("name")] if isinstance(cards, list) else []
+        known = [c for c in valid if isinstance(c.get("value"), (int,float,str)) and 0<len(str(c["value"]).strip())<=10]
+        if len(known)==1:
+            card = known[0]
+            images, titles, sounds = hs.build("stage-number", sid, {"label":data.get("label"),
+                "value":str(card["value"]), "sub":card["name"], "photo":card.get("photo")}, start, end, kit)
+            at = _time(card.get("at"), start, end, start)
+            for item in titles+images:
+                if item["id"].startswith(("sg-val-", "sg-tile-")):
+                    item["startUs"] = max(item["startUs"],at)
+            return images, titles, [(max(at,t),name,gain) for t,name,gain in sounds]
         if valid:
             return hs.stage_photos(sid, {"cards": valid[:2], "label": data.get("label")}, start, end, kit)
         return hs.build("stage-text", sid, {"text": data.get("label")}, start, end, kit)
@@ -230,7 +247,7 @@ def duel(sid, data, start, end, kit):
     label = hs._clean(data.get("label"), 36)
     values = [str(c["value"]).strip() for c in cards]
     bounds = [_bounds(v) for v in values]
-    if (all(bounds) and any(b[1] for b in bounds) and not any(_photo(kit, c) for c in cards)
+    if (kit.th != hs.theme("teal") and all(bounds) and any(b[1] for b in bounds) and not any(_photo(kit, c) for c in cards)
             and label and not re.search(r"\b(?:over|overs|year|years|rank|position)\b", label, re.I)):
         return _chart(sid, start, end, kit, cards, label, values, bounds)
     top = .18 if label else .04
@@ -293,6 +310,7 @@ def _movement(visual, width, height, accent):
 
 
 def story(sid, data, start, end, kit):
+    story_font = "playfair" if kit.th == hs.theme("claret") else hs.DISPLAY
     x, y, right, bottom = kit.lay.stage
     w, h = right-x, bottom-y
     cw, ch = kit.lay.canvas
@@ -316,7 +334,7 @@ def story(sid, data, start, end, kit):
             if text:
                 at = _time(data.get("reveal_at"), start, end, (start+end)//2) if part == "turn" and title else start
                 lines.append(_line(kit, part+"-"+sid, text, at, end, x+w/2, y+top*h, w, size*h, colour,
-                                   font=hs.LABEL if part == "kicker" else hs.DISPLAY, entrance="slide_up"))
+                                   font=hs.LABEL if part == "kicker" else story_font, entrance="slide_up"))
         hs.center_text(lines, kit)
         return [], lines, []
     top = .13 if kicker else .02
@@ -344,11 +362,11 @@ def story(sid, data, start, end, kit):
                             kit.th["accent"], font=hs.LABEL, align="left"))
     if title:
         titles.append(_line(kit, "lead-"+sid, title, start, end, x+w/2, y+(.665 if payoff else .85)*h,
-                            w*.98, 98*h, PAPER, align="left"))
+                            w*.98, 98*h, PAPER, font=story_font, align="left"))
     if payoff:
         at = _time(data.get("reveal_at"), start, end, start+(end-start)//2) if title else start
         titles.append(_line(kit, "turn-"+sid, payoff, at, end, x+w/2, y+.873*h, w*.98, 117*h,
-                            kit.th["accent"], entrance="slide_up", align="left"))
+                            kit.th["accent"], font=story_font, entrance="slide_up", align="left"))
         if visual in ("rise", "fall", "change"):
             cues.append((at, "impact" if visual == "fall" else "page_turn", .22))
         elif path:

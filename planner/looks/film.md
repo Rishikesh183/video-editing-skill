@@ -1,0 +1,1 @@
+Film • Frame the change in stakes. A restrained establishing line, one precise turn on the decisive word, then a hold for reaction. Use one row. Preserve uncertainty and silence. No invented drama or synthetic crowd.
