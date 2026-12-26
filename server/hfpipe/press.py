@@ -2,7 +2,6 @@
 import io
 import json
 import re
-import threading
 import uuid
 from functools import lru_cache
 from typing import Literal, get_args
@@ -10,7 +9,7 @@ from typing import Literal, get_args
 from PIL import Image, ImageDraw, ImageEnhance, ImageOps
 from pydantic import BaseModel, Field
 
-from . import config, halfscreen as hs, store
+from . import halfscreen as hs, store
 
 SIZES = {"4:5": (1080, 1350), "1:1": (1080, 1080), "16:9": (1280, 720), "9:16": (1080, 1920)}
 Layout = Literal["news", "quote", "squad", "split", "stat", "breaking", "statement", "announcement", "report"]
@@ -37,16 +36,13 @@ class Design(BaseModel):
     version: str = ""  # Returned by the phone with edits, even after replacing/removing a cover photo.
 
 
-def schema(cover=False):
+def cover_schema():
     fields = {k: {"type": "string"} for k in ("headline", "accent", "detail", "credit", "photo", "why")}
     fields["theme"] = {"type": "string", "enum": list(hs.THEMES)}
-    fields["layout"] = {"type": "string", "enum": ["news", "split", "stat"] if cover else list(LAYOUTS)}
-    if cover:
-        fields["slot"] = {"type": "string"}
-        fields["support_slots"] = {"type":"array", "items":{"type":"string"}, "maxItems":2}
-        fields["scope"] = {"type":"string", "enum":["roundup","comparison","feature","figure"]}
-    else:
-        fields["names"] = {"type": "array", "items": {"type": "string"}}
+    fields["layout"] = {"type": "string", "enum": ["news", "split", "stat"]}
+    fields["slot"] = {"type": "string"}
+    fields["support_slots"] = {"type": "array", "items": {"type": "string"}, "maxItems": 2}
+    fields["scope"] = {"type": "string", "enum": ["roundup", "comparison", "feature", "figure"]}
     return {"type": "object", "additionalProperties": False, "required": list(fields), "properties": fields}
 
 
@@ -54,97 +50,19 @@ def _clean(value):
     return " ".join(str(value or "").split())
 
 
-_UNCONFIRMED = re.compile(
-    r"\b(?:unconfirmed|rumou?rs?|rumou?red|reportedly|speculation|in talks|linked with|"
-    r"could (?:join|sign|leave|move|replace)|may (?:join|sign|leave|move|replace)|"
-    r"(?:has|have|is|are) (?:yet to confirm|not confirmed)|neither (?:club|side|team) has confirmed)\b")
-_URGENT = re.compile(r"\b(?:breaking|just (?:in|confirmed|announced|suspended|called off)|"
-                     r"effective immediately|(?:play|match|game) (?:has been |is )?(?:suspended|halted|abandoned))\b")
-
-
-def _editorial_layout(kind, evidence, fields, names):
-    # A reported transfer must not acquire a confirmed badge just because a post starts with BREAKING.
-    if kind == "quote" or names:
-        return kind
-    if _UNCONFIRMED.search(evidence) and kind in ("breaking", "announcement", "news", "split"):
-        kind = "report"
-    if kind == "breaking" and not _URGENT.search(evidence):
-        kind = "news"
-    if kind == "report":
-        if fields["credit"] and fields["credit"].casefold() not in evidence:
-            raise ValueError("The report source was not in the story. Paste the original attribution.")
-        title = (fields["headline"]+" "+fields["accent"]).casefold()
-        if re.search(r"\b(?:confirmed|official|signs|signed|appointed|joins|leaves)\b", title) and not re.search(
-                r"\b(?:not|might|may|could|reportedly|would)\b", title):
-            raise ValueError("The headline presents an unconfirmed report as fact. Keep the qualification.")
-    if kind == "squad" and re.search(r"\b(?:list|names|players|roster)\b.{0,32}\b(?:not available|not yet|pending|awaited)\b", evidence):
-        if not re.search(r"\b(?:not|awaited|pending|unavailable|yet)\b", fields["detail"], re.I):
-            fields["detail"] = (fields["detail"].rstrip(".")+". " if fields["detail"] else "")+"Player list pending."
-    return kind
-
-
-def from_ai(data, source, cover=False):
+def cover_from_ai(data, source):
     fields = {k: _clean(data.get(k)) for k in ("headline", "accent", "detail", "credit", "photo", "why", "theme")}
-    types = schema(cover)["properties"]["layout"]["enum"]
+    types = cover_schema()["properties"]["layout"]["enum"]
     kind = data.get("layout") if data.get("layout") in types else "news"
     if fields["theme"] not in hs.THEMES:
         fields["theme"] = "gold"
     evidence = _clean(source).casefold()
-    quoted = re.findall(r'["“]([^"”]+)["”]', evidence)
-    if kind == "quote" and (not fields["credit"] or not any(fields["detail"].casefold() in q for q in quoted)
-                            or fields["credit"].casefold() not in evidence or not fields["detail"]):
-        raise ValueError("Could not verify a direct quote. Paste the exact words with the speaker's name.")
-    names = [] if cover else [_clean(n) for n in data.get("names", []) if _clean(n)]
-    if any(n.casefold() not in evidence for n in names) or len(names) > 24 or (kind != "squad" and names):
-        raise ValueError("Check the squad list. Paste up to 24 player names, one per line.")
     for key in ("headline", "accent", "detail", "credit"):
         if not set(re.findall(r"\d+(?:[./]\d+)*", fields[key])) <= set(re.findall(r"\d+(?:[./]\d+)*", evidence)):
             raise ValueError("The design included a figure missing from the story. Please check the numbers.")
     if not fields["headline"] and not fields["accent"]:
         raise ValueError("The story needs a headline.")
-    if not cover:
-        kind = _editorial_layout(kind, evidence, fields, names)
-    return Design(layout=kind, names=names, **fields)
-
-
-_history_lock = threading.Lock()
-
-
-def _recent():
-    """Six design choices for this PC. No stories, photos, names, identifiers or credits."""
-    try:
-        items = json.loads((config.DATA / "press-history.json").read_text(encoding="utf8"))
-        return [item for item in items[-6:] if isinstance(item, list) and len(item)==3
-                and item[0] in LAYOUTS and item[1] in ("classic", "alternate")
-                and isinstance(item[2], str) and item[2] in hs.THEMES]
-    except (OSError, ValueError, TypeError):
-        return []
-
-
-def _sequence(spec):
-    with _history_lock:
-        recent = _recent()
-        last = next((v for k, v, _ in reversed(recent) if k == spec.layout), None)
-        variant = "alternate" if last == "classic" else "classic"
-        recent.append([spec.layout, variant, spec.theme])
-        try:
-            config.DATA.mkdir(parents=True, exist_ok=True)
-            path = config.DATA / "press-history.json"
-            tmp = path.with_suffix(".tmp")
-            tmp.write_text(json.dumps(recent[-6:]), encoding="utf8")
-            tmp.replace(path)
-        except OSError:
-            pass  # A read-only history must not lose a completed plan.
-    return spec.model_copy(update={"variant":variant})
-
-
-def plan(story: str) -> Design:
-    from .voice import ask_claude
-    system = (config.PLANNER_DIR / "press.md").read_text(encoding="utf-8")
-    brief = json.dumps({"story": story, "recent_designs": _recent()}, ensure_ascii=False)
-    result = ask_claude("post-"+store.new_id(), "news-post", system, brief,
-                        schema(), model=config.SEO_MODEL, effort=config.SEO_EFFORT)
-    return _sequence(from_ai(result, story))
+    return Design(layout=kind, **fields)
 
 
 def resolve_story(story):
@@ -404,7 +322,7 @@ def thumbnail(job, raw, title, source, notes=""):
     from .covers import direct
     raw = direct(job,raw,source,notes)
     try:
-        spec = from_ai(raw, source, cover=True)
+        spec = cover_from_ai(raw, source)
     except (ValueError, TypeError):
         spec = Design(layout="news", headline=title[:90].rsplit(" ",1)[0] if len(title)>90 else title,
                       photo="Choose an action shot or a portrait from this story.")

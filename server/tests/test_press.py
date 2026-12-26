@@ -56,17 +56,11 @@ def test_cover_uses_job_photo_and_survives_seo_rewrites(monkeypatch):
 def test_design_auth_and_proof_does_not_call_planner(monkeypatch):
     client=TestClient(api.app)
     monkeypatch.setattr(config,"API_TOKEN","test-token")
-    assert client.post("/press/plan",data={"story":"Sunil Gavaskar"}).status_code==401
+    assert client.post("/press/render",data={"design":"{}"}).status_code==401
     client.headers["Authorization"]="Bearer test-token"
-    story='Sunil Gavaskar said, "Nitish should bat at 6."'
-    def ask(*args,**kwargs):
-        assert args[1]=="news-post" and "Gavaskar" in args[3] and kwargs["model"]==config.SEO_MODEL
-        return {"layout":"quote","headline":"Batting order","detail":"Nitish should bat at 6.","credit":"Sunil Gavaskar"}
-    monkeypatch.setattr(voice,"ask_claude",ask)
-    result=client.post("/press/plan",data={"story":story})
-    assert result.status_code==200 and result.json()["layout"]=="quote"
+    assert client.post("/press/plan",data={"story":"Old route"}).status_code==404
     monkeypatch.setattr(voice,"ask_claude",lambda *a,**k:pytest.fail("AI during proof"))
-    data={"design":result.text}
+    data={"design":press.Design(layout="quote",headline="Batting order",detail="We will bat",credit="Captain").model_dump_json()}
     response=client.post("/press/render",data=data)
     assert response.status_code==200
     jpeg=base64.b64decode(response.json()["jpeg"])
@@ -79,16 +73,9 @@ def test_design_auth_and_proof_does_not_call_planner(monkeypatch):
     assert client.post("/press/render",data={"design":json.dumps({"zoom":9})}).status_code==422
 
 
-def test_no_fabricated_squad_number_or_quote():
+def test_cover_numbers_and_invalid_rosters():
     with pytest.raises(ValueError):
-        press.from_ai({"headline":"News","layout":"quote","detail":"scores runs","credit":"Captain"},
-                      "Captain scores runs")
-    assert press.from_ai({"headline":"News","layout":"quote","detail":"We will bat","credit":"Captain"},
-                         "Captain said “We will bat”").detail=="We will bat"
-    for bad in [{"names":["Unknown"],"layout":"squad"},{"detail":"Made 150"},
-                {"layout":"quote","detail":"Different words","credit":"Captain"}]:
-        with pytest.raises(ValueError):
-            press.from_ai({"headline":"News",**bad},"Captain scores runs")
+        press.cover_from_ai({"headline":"Made 150"}, "Captain scores runs")
     with pytest.raises(ValueError):
         press.render(press.Design(layout="news",headline="Runs",names=["Player"]))
     with pytest.raises(ValueError):

@@ -704,15 +704,21 @@ def build(job: Job, ratio: Ratio) -> tuple[dict[str, Any], list[dict[str, Any]],
     cut_points = [us(t) for t in job.cut_points]
     # Portrait defaults to the lower half. A creator instruction can reverse the split.
     quiz_mode = job.style == direction.QUIZ
-    half = quiz_mode or job.style == halfscreen.STYLE or job.style in halfscreen.EDITIONS
+    daily = job.style == direction.DAILY
+    half = daily or quiz_mode or job.style == halfscreen.STYLE or job.style in halfscreen.EDITIONS
     lay = halfscreen.layout((w, h), aspect, job.plan.camera_position)
     theme_name = halfscreen.EDITIONS.get(job.style, job.plan.theme or halfscreen.DEFAULT_THEME) if half else ""
+    if daily:
+        theme_name = direction.DAILY
     if quiz_mode:
         theme_name = "quiz-hints" if any(s.data.get("kind")=="hint" for s in approved) else "quiz-questions"
     kit = halfscreen.Kit(lay, halfscreen.theme(theme_name), jdir / "exports" / ORIENT[ratio] / "stage", add_still,
                          lambda slot: photo_file(job, slot) if slot else None, cutout_png)
     if half:
-        if quiz_mode:
+        if daily:
+            from . import bulletin
+            approved = bulletin.sequence(approved,total)
+        elif quiz_mode:
             from . import quiz
             approved = quiz.rounds(approved,total,job.captions)
         else:

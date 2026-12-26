@@ -6,6 +6,7 @@ a screenshot. Those are rendered, self-reviewed from their frames, fixed once, a
 CutAgent project: scenes on the main track, voice, captions, sound effects and a quiet pulse as audio and text.
 """
 
+import base64
 import hashlib
 import html
 import json
@@ -172,7 +173,8 @@ def remember(lesson: str) -> bool:
 
 
 def ask_claude(job_id: str, step: str, system: str, prompt: str, schema: dict[str, Any], cwd: Path | None = None,
-               read_files: bool = False, model: str | None = None, effort: str | None = None) -> dict[str, Any]:
+               read_files: bool = False, model: str | None = None, effort: str | None = None,
+               images: list[bytes] | None = None) -> dict[str, Any]:
     """One headless Claude call with a schema-checked answer. The system prompt goes through a file: these briefs are
     too long for a Windows command line. Without `cwd` it runs in an empty folder, so no project settings load."""
     with tempfile.TemporaryDirectory(prefix="hf-voice-") as tmp:
@@ -180,16 +182,29 @@ def ask_claude(job_id: str, step: str, system: str, prompt: str, schema: dict[st
         system_file.write_text(system, encoding="utf-8")
         # A chosen model runs alone at its own effort (a fallback equal to the model is rejected by the CLI).
         how = ["--model", model, "--effort", effort or "medium"] if model else ["--model", config.VOICE_MODEL, *config.thinking()]
-        cmd = [config.claude_executable(), "-p", "Do the task described in the input.", *how,
+        input_args = ["--input-format", "stream-json", "--verbose"] if images else ["Do the task described in the input."]
+        cmd = [config.claude_executable(), "-p", *input_args, *how,
                "--tools", "Read" if read_files else "", *(["--allowedTools", "Read"] if read_files else []),
-               "--system-prompt-file", str(system_file), "--json-schema", json.dumps(schema), "--output-format", "json",
+               "--system-prompt-file", str(system_file), "--json-schema", json.dumps(schema), "--output-format", "stream-json" if images else "json",
                "--strict-mcp-config", "--disable-slash-commands", "--no-session-persistence", "--setting-sources", ""]
+        if images:
+            # Inline images avoid granting filesystem access to a prompt containing untrusted post text.
+            content = [{"type": "text", "text": prompt}]
+            for i, jpeg in enumerate(images, 1):
+                content.append({"type": "text", "text": f"Preview {i}"})
+                content.append({"type": "image", "source": {"type": "base64", "media_type": "image/jpeg",
+                                                             "data": base64.b64encode(jpeg).decode("ascii")}})
+            prompt = json.dumps({"type": "user", "message": {"role": "user", "content": content}}) + "\n"
         started = time.monotonic()
         proc = config.run_claude_cli(cmd, input=prompt, capture_output=True, text=True, encoding="utf-8", cwd=str(cwd or tmp), timeout=900)
     if proc.returncode != 0:
         raise PlannerError(f"claude exited {proc.returncode}: {(proc.stderr or proc.stdout)[-600:]}")
     try:
-        result = json.loads(proc.stdout)
+        if images:
+            result = next((event for line in reversed(proc.stdout.splitlines()) if line.strip()
+                           and (event := json.loads(line)).get("type") == "result"), {})
+        else:
+            result = json.loads(proc.stdout)
     except json.JSONDecodeError as e:
         raise PlannerError(f"claude returned non-JSON output: {proc.stdout[-300:]}") from e
     result.setdefault("duration_ms", round((time.monotonic() - started) * 1000))

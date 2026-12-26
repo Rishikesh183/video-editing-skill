@@ -1,33 +1,36 @@
 # Cricket motion graphics for CutAgent (HyperFrames + Claude Code)
 
-## News posts and thumbnails in CutAgent 0.38.0
+## Video thumbnails
 
-The nine news layouts include separate treatments for breaking news, statements, official announcements and unconfirmed reports. Designs accept `variant` values `classic` and `alternate`. Missing values default to `classic`. The planner alternates a repeated layout within the last six plans on this PC. The server stores only layout, variant and theme in `press-history.json` under the data directory.
-
-Restart the server after active jobs finish. **News post** uses the existing server token, Claude CLI login and SEO model. Paste the story or a public X post link. X imports text only via its public syndication endpoint. Paste the story directly if unavailable. A squad can include up to 24 names. Add names from attached team sheets manually.
-
-- `POST /press/plan` takes form field `story` and returns an editable design. The planner reads the news text. Photos stay out of the planner prompt.
 - `POST /press/render` takes form field `design` as JSON, optional `photo` and optional `job_id` for that job's cover picture. It returns a base64 JPEG. Proofs are stateless. Manual proofing and layout changes spend no planner calls.
 - SEO writes `thumbnail-landscape.jpg` and `thumbnail-portrait.jpg` in the job directory. The authenticated routes are `GET /jobs/{id}/thumbnail/landscape` and `GET /jobs/{id}/thumbnail/portrait`. Rewrite old upload copy once to add the covers. Thumbnail errors leave the upload text available.
 - The same SEO call selects a roundup, comparison, feature or figure. It gets approved scene headings and checks local photo availability after replans. The renderer in `server/hfpipe/covers.py` uses the motion palette and up to three existing photos. For a split cover, separate labels in `detail` with ` · ` in photo order. The phone sends back the design version and job ID for proofs. The server looks up the matching photo slots in that job's saved SEO data. A replacement upload replaces the entire group. Existing covers keep the previous renderer until Rewrite.
 
-## Photo editor in CutAgent 0.46.0
+## Photo editor in CutAgent 0.48.0
 
-Home -> **Photo editor**. A layer editor on the phone (text, photos, boxes, circles; drag, pinch, rotate, centre snap,
-undo/redo, layers with hide/lock/order, fonts with real variable weights, `{word}` accent colour, text plates, photo
-grade presets and sliders, fades, film grain, 4:5 / 1:1 / 9:16 / 16:9). Save JPG writes the full-size post to
-Pictures/CutAgent with the same renderer as the preview.
+Restart the PC server once active jobs finish. Open **Photo editor** on the phone. Paste a story, stats or one
+public X link. X imports text only, so paste any player names from images below the link in batting order.
+The standalone news planner has been retired. News now opens as editable layers in Photo editor.
 
-- **Edit with AI**: paste news, stats or a public X link and add up to 3 photos (top player first).
-  `POST /photo/plan` (form `story`, optional `fresh`) asks Claude (Sonnet, `HF_PHOTO_EFFORT` default `low`, no tools,
-  prompt `planner/photo-post.md`) for content only: tags, headline with one `{italic}` word, name, hero number, up to 4
-  stats, ball-by-ball, footer, accent + base colours, and the maths for any derived number. Photos never leave the phone.
-  The answer is cached per story in `data/photo-cache/`, so the same text again costs nothing.
-- The phone lays the content out with the editorial template (`photo/PhotoDoc.kt` `Editorial`): photo in the top 65%
-  faded into the base colour, Android's on-device face detector sets the crop focus, DM Serif headline, Anton hero
-  with the slash in the accent, Inter labels, thin-line stat grid, 46 px ball circles (wickets in the accent), tiny footer.
-- Every edit after that is local: no server call and no Claude call. **Template, no AI** and **Blank canvas** work offline.
-- Posts are saved in the app (`files/photo-posts/<id>/`) and listed under Recent.
+- POST /photo/plan takes a story, optional fresh flag and optional repeated previews files. The prompt in
+  planner/photo-post.md selects xi, squad, news, statement, quote, hero or ranking. The Android app builds
+  editable layers from measured text and photo dimensions in the selected format.
+- Text-only plans are cached per story and schema version in data/photo-cache. The first photo is the lead by
+  default. Tap a thumbnail to put it first. Local face detection helps keep heads and groups in frame.
+- **Let AI choose and frame the photo** sends up to three JPEG previews (512 px long edge) to the configured
+  PC and Claude. The PC validates and re-encodes them, passes them inline with no file tools and skips the story
+  cache. It returns a 1-based photo index, a focal point in percent and a full-frame flag. Zero means no match.
+  Hidden alternatives remain editable in Layers. Originals stay on the phone.
+- To edit the crop choose **Frame → Show full photo** or drag and zoom within the frame. All later edits are
+  local. **Template, no AI** and **Blank canvas** work offline. Find saved projects in Recent and exports in
+  Pictures/CutAgent.
+
+## Design references
+
+The numbered team sheet follows the separate roster and portrait in [RCB’s XI](https://x.com/RCBTweets/status/2054581847779328319).
+The news composition uses the clear image and headline hierarchy in [InsideSport’s update](https://x.com/InsideSportIND/status/2037754990828339634).
+The separate speaker credit takes its cue from [the ICC quote card](https://x.com/ICC/status/2025921935113343062).
+No reference photos or team marks are bundled.
 
 ## Video editing
 
@@ -80,7 +83,7 @@ Scenes that need a missing photo or template keep your face video. Nothing break
 The app's **Plan with Claude / ChatGPT** switch picks who plans. Both run on your own subscriptions through
 their CLIs, with the same system prompt and plan schema:
 
-- **Claude**: `claude -p` (Claude Code, Pro plan), model `HF_PLANNER_MODEL` (default `sonnet`).
+- **Claude**: `claude -p` (Claude Code, Pro plan), model `HF_PLANNER_MODEL` (default `claude-opus-5-6`).
 - **ChatGPT**: `codex exec` (Codex CLI logged in with ChatGPT), model `HF_CODEX_MODEL` (default `gpt-6-sol`;
   any slug your login lists in `~\.codex\models_cache.json`). Codex adds ~16k tokens of its own instructions.
 
@@ -222,7 +225,7 @@ whole percent, and anything else on the same Claude account during the job count
 - **Tighten pauses & retakes** (app checkbox, ticked by default): cuts long silences, filler lines and retakes before
   planning. A retake is a restarted sentence (even reworded a little) or a repeated statement; the later attempt is kept.
   Every cut changes the framing (wide <-> close) so it reads as a deliberate jump cut, with a short audio fade.
-- **Thinking**: plans, scenes and reviews run on Opus at high effort (`HF_PLANNER_MODEL`, `HF_PLANNER_EFFORT`: low ... max),
+- **Thinking**: plans, scenes and reviews run on Opus 5.6 at high effort (`HF_PLANNER_MODEL`, `HF_PLANNER_EFFORT`: low ... max),
   falling back to Sonnet (`HF_FALLBACK_MODEL`). Expect several times the limit use of a Sonnet plan.
 
 ## Earlier styles and looks from the creator's training videos (2026-11-08)

@@ -189,8 +189,8 @@ _GENERIC = {"team", "test", "photo", "player", "players", "celebration", "celebr
 
 def _subjects(scene: Scene) -> set[str]:
     """Name-like words a scene is about: from its photo slots and name fields."""
-    if scene.template == "stage-quiz":
-        return set()  # The photo names the answer, never the beginning of a question.
+    if scene.template in ("stage-quiz","stage-news"):
+        return set()  # A photo may name an answer or a player mentioned later in the story.
     words: set[str] = set()
     texts = [s.replace("_", " ") for s in scene_photo_slots(scene)]
     texts += [str(scene.data.get(k) or "") for k in ("caption", "left", "right", "player", "team")]

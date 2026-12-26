@@ -1,58 +1,9 @@
 import io
-import json
 
 from PIL import Image
 import pytest
 
-from hfpipe import config, press, voice
-
-
-def test_recent_layouts_are_bounded_anonymous_and_do_not_change_repeated_proofs(monkeypatch):
-    prompts = []
-
-    def plan(job_id, step, system, prompt, schema, **kwargs):
-        prompts.append(json.loads(prompt))
-        return {"layout":"announcement", "theme":"navy", "headline":"Private name",
-                "accent":"New coach", "photo":"Private picture", "credit":"Private source"}
-
-    monkeypatch.setattr(voice, "ask_claude", plan)
-    first = press.plan("Private story")
-    original = press.render(first)
-    second = press.plan("Next story")
-    assert prompts[0]["recent_designs"] == []
-    assert prompts[1]["recent_designs"] == [["announcement","classic","navy"]]
-    assert second.variant == "alternate"
-    assert press.render(first) == original != press.render(second)
-    assert len(press._recent()) == 2
-    for _ in range(8):
-        press.plan("Another appointment")
-    history = config.DATA / "press-history.json"
-    assert len(json.loads(history.read_text())) == 6
-    assert "Private" not in history.read_text()
-    history.write_text("incomplete")
-    assert press.plan("New appointment").variant == "classic"
-
-
-@pytest.mark.parametrize("layout", ["breaking", "news", "announcement", "split"])
-def test_sensational_rumour_does_not_get_breaking_or_announcement(layout):
-    source = "BREAKING: The Ledger reports that Noor could join North CC. There is no confirmation."
-    data = {"layout":layout, "headline":"Noor", "accent":"Could join North CC", "credit":"The Ledger"}
-    assert press.from_ai(data,source).layout == "report"
-    with pytest.raises(ValueError, match="unconfirmed"):
-        press.from_ai({**data,"accent":"Joins North CC"},source)
-    with pytest.raises(ValueError, match="source"):
-        press.from_ai({**data,"credit":"Someone else"},source)
-
-
-def test_news_is_not_upgraded_to_an_alert_or_a_pending_squad_without_evidence():
-    alert = {"layout":"breaking","headline":"Training resumes"}
-    assert press.from_ai(alert,"The club resumes training.").layout == "news"
-    assert press.from_ai(alert,"BREAKING: Training resumes.").layout == "breaking"
-    squad = {"layout":"squad", "headline":"North CC", "accent":"Squad", "detail":"For the final"}
-    assert press.from_ai(squad,"North CC announced a squad.").detail == squad["detail"]
-    waiting = press.from_ai(squad,"North CC announced a squad. The list is not available yet.")
-    assert "pending" in waiting.detail and waiting.names == []
-    assert press.render(waiting) != press.render(waiting.model_copy(update={"layout":"news"}))
+from hfpipe import press
 
 
 @pytest.mark.parametrize("layout", press.LAYOUTS)
@@ -90,6 +41,5 @@ def test_single_line_heading_only_prints_once(layout, monkeypatch):
 
 
 def test_cover_schema_stays_independent():
-    assert press.schema(True)["properties"]["layout"]["enum"] == ["news", "split", "stat"]
-    assert "breaking" in press.schema()["properties"]["layout"]["enum"]
-    assert press.from_ai({"headline":"Runs", "layout":"news"},"BREAKING: test",cover=True).layout == "news"
+    assert press.cover_schema()["properties"]["layout"]["enum"] == ["news", "split", "stat"]
+    assert press.cover_from_ai({"headline":"Runs", "layout":"news"},"BREAKING: test").layout == "news"

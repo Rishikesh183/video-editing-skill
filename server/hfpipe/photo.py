@@ -1,18 +1,22 @@
-"""AI photo editor. Claude writes only the post's words and numbers (a few hundred tokens, Sonnet, low effort, no
-tools, no photos). The phone builds the editorial layout from them and every later edit stays on the phone, so
-moving or retyping a layer never calls the server or Claude. The same story is answered from a cache."""
+"""
+Plan editable cricket graphics. Optional JPEG previews are processed in memory only.
+"""
 
 from __future__ import annotations
 
 import hashlib
+import io
 import json
 import math
 import re
 import threading
 
+from PIL import Image
+
 from . import config, store
 
-SCHEMA_VERSION = "2"  # 2: rows layout (ranked rows of tiles) + message/dek/unit
+SCHEMA_VERSION = "3"
+LAYOUTS = ("hero", "ranking", "xi", "squad", "news", "statement", "quote")
 BALLS = {"0", "1", "2", "3", "4", "6", "W", "wd", "nb"}
 _HEX = re.compile(r"#[0-9a-fA-F]{6}")
 _lock = threading.Lock()
@@ -27,10 +31,18 @@ _ROW = {"type": "object", "additionalProperties": False, "required": ["name", "s
 SCHEMA = {
     "type": "object", "additionalProperties": False,
     "required": ["working", "message", "tagLeft", "tagRight", "headline", "dek", "name", "hero", "heroLabel",
-                 "stats", "balls", "rows", "unit", "footerLeft", "footerRight", "players", "accent", "base"],
+                 "stats", "balls", "rows", "unit", "footerLeft", "footerRight", "players", "accent", "base",
+                 "layout", "lineup", "credit", "photoBrief", "leadPhoto", "focusX", "focusY", "showFull"],
     "properties": {
         **{k: _STR for k in ("working", "message", "tagLeft", "tagRight", "headline", "dek", "name", "hero",
                               "heroLabel")},
+        "layout": {"type": "string", "enum": list(LAYOUTS)},
+        "lineup": {"type": "array", "items": _STR, "maxItems": 24},
+        "credit": _STR, "photoBrief": _STR,
+        "leadPhoto": {"type": "integer", "minimum": 0, "maximum": 3},
+        "focusX": {"type": "integer", "minimum": 0, "maximum": 100},
+        "focusY": {"type": "integer", "minimum": 0, "maximum": 100},
+        "showFull": {"type": "boolean"},
         "rows": {"type": "array", "maxItems": 6, "items": _ROW},
         **{k: _STR for k in ("unit", "footerLeft", "footerRight", "accent", "base")},
         "stats": {"type": "array", "maxItems": 4, "items": {
@@ -41,7 +53,8 @@ SCHEMA = {
     },
 }
 LIMITS = {"tagLeft": 34, "tagRight": 34, "headline": 42, "name": 34, "hero": 7, "heroLabel": 30,
-          "footerLeft": 40, "footerRight": 52, "working": 600, "message": 140, "dek": 160, "unit": 12}
+          "footerLeft": 40, "footerRight": 52, "working": 600, "message": 140, "dek": 360, "unit": 12,
+          "credit": 80, "photoBrief": 300}
 
 
 def _number(value: str):
@@ -76,7 +89,59 @@ def _text(value, limit):
     return re.sub(r"\s+", " ", str(value or "")).strip()[:limit]
 
 
-def clean(data: dict) -> dict:
+def preview(file) -> bytes:
+    """Validate before decoding. Re-encode to strip any embedded metadata."""
+    try:
+        data = file.read(400_001)
+        if len(data) <= 400_000:
+            with Image.open(io.BytesIO(data), formats=["JPEG"]) as image:
+                if max(image.size) <= 640:
+                    buf = io.BytesIO()
+                    image.convert("RGB").save(buf, "JPEG", quality=88)
+                    return buf.getvalue()
+    except (OSError, Image.DecompressionBombError):
+        pass
+    raise ValueError("Use JPEG previews up to 640 pixels and 400 KB each.")
+
+
+def _check_editorial(out, story):
+    source = " ".join(story.split())
+    kind = out["layout"]
+    if out["credit"] and not re.search(r"(?<!\w)" + re.escape(out["credit"]) + r"(?!\w)", source, re.I):
+        raise ValueError("The attribution was missing from the story. Include the source or speaker.")
+    if kind in ("news", "statement"):
+        figures = r"\d+(?:[./]\d+)*"
+        copy = " ".join(out[key] for key in ("headline", "dek", "tagLeft", "tagRight"))
+        if not set(re.findall(figures, copy)) <= set(re.findall(figures, source)):
+            raise ValueError("Check the figures. The design included a number missing from the story.")
+        if re.search(r"\bbreaking\b", out["tagLeft"], re.I) and not re.search(r"\bbreaking\b", source, re.I):
+            out["tagLeft"] = "News" if kind == "news" else "Statement"
+    if kind == "quote":
+        quotes = re.findall(r'["“]([^"”]+)["”]', source)
+        if not out["credit"] or not out["dek"] or not any(out["dek"] in q for q in quotes):
+            raise ValueError("Include the speaker and the exact quote in double quotation marks.")
+    if kind in ("xi", "squad"):
+        names = out["lineup"]
+        if not names or len(names) > (11 if kind == "xi" else 24):
+            raise ValueError("Include the starters in order and list substitutes separately.")
+        # Consume literal entries in order, never alphabetise a batting order or sort it by score.
+        rest = source.casefold()
+        for name in names:
+            match = re.search(r"(?<!\w)" + re.escape(name.casefold()) + r"(?!\w)", rest)
+            if not match:
+                raise ValueError("Check the player names, roles and order against the pasted team sheet.")
+            rest = rest[match.end():]
+        if kind == "xi" and len(names) < 11:
+            out["working"] = f"Partial XI. Only {len(names)} starters listed. Check before sharing."
+            out["tagLeft"] = "Partial XI"
+    if kind == "news" and re.search(r"\b(unconfirmed|rumou?red|reportedly|in talks|could join|may join)\b", source, re.I):
+        out["tagLeft"] = "Unconfirmed report"
+        if re.search(r"\b(confirmed|official|signs|signed|appointed|joins|leaves)\b", out["headline"], re.I) and not re.search(
+                r"\b(not|might|may|could|reportedly|would)\b", out["headline"], re.I):
+            raise ValueError("The headline needs to preserve the uncertainty in the report.")
+
+
+def clean(data: dict, story: str = "", preview_count: int = 0) -> dict:
     """Trim and check the AI answer, so a long or odd field can never break the phone layout."""
     out = {k: _text(data.get(k), n) for k, n in LIMITS.items()}
     if out["headline"].count("{") != 1 or "}" not in out["headline"].split("{", 1)[1]:
@@ -90,8 +155,29 @@ def clean(data: dict) -> dict:
     out["rows"], checks = clean_rows(data.get("rows"), out["accent"])
     if len(out["rows"]) == 1:
         out["rows"] = []  # one item is a hero post, not a ranking
+    kind = data.get("layout")
+    out["layout"] = kind if kind in LAYOUTS else ("ranking" if out["rows"] else "hero")
+    if out["layout"] == "ranking" and not out["rows"]:
+        out["layout"] = "hero"
+    if out["layout"] != "ranking":
+        out["rows"] = []
+        checks = []
+    out["lineup"] = [_text(name, 65) for name in data.get("lineup") or [] if _text(name, 65)] if kind in ("xi", "squad") else []
+    if kind in ("news", "statement", "quote", "squad", "xi"):
+        out.update(hero="", heroLabel="", stats=[], balls=[], players=[])
+        if kind == "news":
+            out["headline"] = _text(data.get("headline"), 80).replace("{", "").replace("}", "")
+        if story:
+            _check_editorial(out, story)
+    out["reviewed"] = preview_count > 0
+    lead = data.get("leadPhoto")
+    out["leadPhoto"] = lead if type(lead) is int and 1 <= lead <= preview_count else 0
+    for key, default in (("focusX", 50), ("focusY", 35)):
+        value = data.get(key)
+        out[key] = value if out["leadPhoto"] and type(value) is int and 0 <= value <= 100 else default
+    out["showFull"] = bool(out["leadPhoto"] and data.get("showFull") is True)
     if checks:
-        out["working"] = " ".join([out["working"], *checks]).strip()
+        out["working"] = " ".join([out["working"], *(c for c in checks if c not in out["working"])]).strip()
     return out
 
 
@@ -100,18 +186,24 @@ def _cache_path(story: str):
     return config.DATA / "photo-cache" / f"{key}.json"
 
 
-def plan(story: str, fresh: bool = False) -> dict:
-    """Post content for a story. A repeated story is free (cache); `fresh` asks Claude again."""
+def plan(story: str, fresh: bool = False, previews: list[bytes] | None = None) -> dict:
+    """Cache text-only plans. Never persist a visual review or reuse one for another selection."""
     path = _cache_path(story)
-    if not fresh and path.is_file():
+    if not fresh and not previews and path.is_file():
         try:
-            return {**clean(json.loads(path.read_text(encoding="utf-8"))), "cached": True}
-        except (OSError, ValueError):
+            cached = json.loads(path.read_text(encoding="utf-8"))
+            if isinstance(cached, dict):
+                return {**clean(cached, story), "cached": True}
+        except (OSError, ValueError, TypeError):
             pass
     from .voice import ask_claude
     system = (config.PLANNER_DIR / "photo-post.md").read_text(encoding="utf-8")
-    answer = clean(ask_claude("photo-" + store.new_id(), "photo-post", system, story.strip(), SCHEMA,
-                              model=config.SEO_MODEL, effort=config.PHOTO_EFFORT))
+    brief = json.dumps({"story": story.strip(), "previewCount": len(previews or [])}, ensure_ascii=False)
+    raw = ask_claude("photo-" + store.new_id(), "photo-post", system, brief, SCHEMA,
+                     model=config.SEO_MODEL, effort=config.PHOTO_EFFORT, **({"images": previews} if previews else {}))
+    answer = clean(raw, story, len(previews or []))
+    if previews:
+        return {**answer, "cached": False}
     with _lock:
         try:
             path.parent.mkdir(parents=True, exist_ok=True)

@@ -317,27 +317,18 @@ def get_thumbnail(job_id: str, orientation: str) -> FileResponse:
     return FileResponse(path, media_type="image/jpeg", filename=path.name, headers={"Cache-Control":"no-store"})
 
 
-@app.post("/press/plan")
-def plan_post(story: str = Form(..., min_length=1, max_length=6000)):
-    try:
-        text = press.resolve_story(story)
-        if len(text) < 8 or len(text) > 6000:
-            raise ValueError("Paste the story in 8 to 6000 characters.")
-        return press.plan(text)
-    except ValueError as exc:
-        raise HTTPException(422, str(exc)) from None
-    except (planner.PlannerError, OSError) as exc:
-        raise HTTPException(502, "The editor could not plan this post. Try again or choose a layout manually.") from exc
-
-
 @app.post("/photo/plan")
-def plan_photo(story: str = Form(..., min_length=1, max_length=6000), fresh: bool = Form(False)):
-    """Words and numbers for the phone's photo editor. Cached per story; edits on the phone never come here."""
+def plan_photo(story: str = Form(..., min_length=1, max_length=6000), fresh: bool = Form(False),
+               previews: list[UploadFile] | None = File(None)):
+    """Story plan with optional small photo previews. All subsequent edits stay local."""
     try:
         text = press.resolve_story(story)
-        if len(text) < 8:
-            raise ValueError("Paste the story or stats in at least 8 characters.")
-        return photo.plan(text, fresh)
+        if not 8 <= len(text) <= 6000:
+            raise ValueError("Paste the story or stats in 8 to 6000 characters.")
+        if len(previews or []) > 3:
+            raise ValueError("Choose up to three photos.")
+        images = [photo.preview(item.file) for item in previews or []]
+        return photo.plan(text, fresh, images)
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from None
     except (planner.PlannerError, OSError) as exc:

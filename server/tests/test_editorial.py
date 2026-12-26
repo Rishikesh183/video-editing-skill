@@ -91,7 +91,7 @@ def test_catalog_and_revision_preserve_pace_and_style(tmp_path, monkeypatch):
     client = TestClient(api.app)
     catalog = client.get("/styles?details=true").json()
     assert catalog["styles"] == client.get("/styles").json()
-    assert catalog["styles"] == ["half-screen", "creator-graphics", "quiz"]
+    assert catalog["styles"] == ["half-screen", "creator-graphics", "quiz", "daily-cricket"]
     assert "measured" in catalog["paces"]
     video = make_video(tmp_path / "in.mp4", 2, 320, 568)
     with video.open("rb") as src:

@@ -35,7 +35,7 @@ RENDER_CACHE = DATA / "render-cache"
 HYPERFRAMES_VERSION = os.environ.get("HF_HYPERFRAMES_VERSION", "0.9.20")
 # The creator prefers better edits over saving tokens: the strongest model, thinking hard. A plan on Opus at high effort
 # costs several times a Sonnet plan; Sonnet takes over if Opus is overloaded or not on the plan.
-PLANNER_MODEL = os.environ.get("HF_PLANNER_MODEL", "opus")
+PLANNER_MODEL = os.environ.get("HF_PLANNER_MODEL", "claude-opus-5-6")
 PLANNER_EFFORT = os.environ.get("HF_PLANNER_EFFORT", "high")  # low, medium, high, xhigh, max
 FALLBACK_MODEL = os.environ.get("HF_FALLBACK_MODEL", "sonnet")
 
@@ -50,7 +50,7 @@ VOICE_MODEL = os.environ.get("HF_VOICE_MODEL", PLANNER_MODEL)  # plans and write
 # YouTube/Instagram title + description: a short writing job, Sonnet is plenty (well under 1% of the 5-hour limit).
 SEO_MODEL = os.environ.get("HF_SEO_MODEL", "sonnet")
 SEO_EFFORT = os.environ.get("HF_SEO_EFFORT", "medium")
-# Photo posts: Claude only fills ~15 short fields; layout is code and edits are local, so low effort is enough.
+# Photo posts use a single structured call for story direction and optional preview selection.
 PHOTO_EFFORT = os.environ.get("HF_PHOTO_EFFORT", "low")
 PLANNER_PROVIDER = os.environ.get("HF_PLANNER_PROVIDER", "claude")  # default when the app does not choose
 PROVIDERS = ("claude", "codex")

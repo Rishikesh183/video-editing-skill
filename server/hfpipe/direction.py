@@ -4,6 +4,7 @@ from . import config
 
 CREATOR = "creator-graphics"
 QUIZ = "quiz"
+DAILY = "daily-cricket"
 # id -> (editor's shorthand, explicit aliases, situational cues)
 LOOKS = {
     "paper": ("Vox / evidence and decisions", r"vox|cut[ -]paper|paper collage", r"reports?|selectors?|decision|reason|policy|retention|evidence|contract|auction|playoffs?|qualification"),
@@ -50,6 +51,8 @@ def read(name):
 
 
 def brief(style):
+    if style == DAILY:
+        return read("talking.md").split("Use the compact visual index")[0] + read("daily-cricket.md")
     if style == QUIZ:
         return read("talking.md").split("Use the compact visual index")[0] + read("quiz.md")
     text = read("talking.md") + "\n" + " · ".join(f"{k}={v[0]}" for k,v in LOOKS.items())
@@ -63,7 +66,7 @@ def brief(style):
 
 
 def guidance(job, notes, current):
-    if job.style == QUIZ:
+    if job.style in (QUIZ,DAILY):
         return ""
     transcript = " ".join(c.text for c in job.captions)
     existing = {s.data.get("look") for s in current.scenes if isinstance(s.data.get("look"), str)} if current else set()

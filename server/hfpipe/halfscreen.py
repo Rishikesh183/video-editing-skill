@@ -26,7 +26,7 @@ from typing import Any, Callable
 STYLE = "half-screen"
 EDITIONS = {"match-desk": "teal", "long-read": "claret"}
 TEMPLATES = {"stage-title", "stage-photos", "stage-number", "stage-list", "stage-quote", "stage-text",
-             "stage-duel", "stage-story", "stage-design", "stage-quiz"}
+             "stage-duel", "stage-story", "stage-design", "stage-quiz", "stage-news"}
 STAGE_ID = "stage-bg"
 SECOND = 1_000_000
 
@@ -206,7 +206,10 @@ def stage_png(theme_name: str, lay: Layout, dest_dir: Path) -> Path:
         return dest
     dest_dir.mkdir(parents=True, exist_ok=True)
     field_size = (w, h // 2) if lay.portrait else lay.canvas
-    if theme_name.startswith("quiz-"):
+    if theme_name=="daily-cricket":
+        from .bulletin import field
+        im = field(lay,field_size)
+    elif theme_name.startswith("quiz-"):
         from .quiz import field
         im = field(theme_name,lay,field_size)
     elif theme_name in EDITIONS.values() or theme_name == "gold":
@@ -1079,6 +1082,9 @@ def build(template: str, sid: str, data: dict[str, Any], start: int, end: int, k
 
 
 def _build(template: str, sid: str, data: dict[str, Any], start: int, end: int, kit: Kit) -> Built:
+    if template == "stage-news":
+        from .bulletin import build
+        return build(sid,data,start,end,kit)
     if template == "stage-quiz":
         from .quiz import build
         return build(sid,data,start,end,kit)
@@ -1229,7 +1235,7 @@ def hold_until_next(scenes: list, gap: float = float("inf")) -> list:
 
 def sequence_titles(titles, lay):
     """Show supporting lines on the next beat. Keep a spoken score or verdict on its own cue."""
-    if not titles or titles[0]["id"].startswith(("sg-art-","sg-quiz-")):
+    if not titles or titles[0]["id"].startswith(("sg-art-","sg-quiz-","sg-news-")):
         return
     start = min(t["startUs"] for t in titles)
     end = max(t["endUs"] for t in titles)

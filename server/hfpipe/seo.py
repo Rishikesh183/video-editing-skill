@@ -18,7 +18,7 @@ SCHEMA: dict[str, Any] = {
     "additionalProperties": False,
     "required": ["youtube", "instagram", "thumbnail"],
     "properties": {
-        "thumbnail": press.schema(cover=True),
+        "thumbnail": press.cover_schema(),
         "youtube": {
             "type": "object",
             "additionalProperties": False,
@@ -71,6 +71,8 @@ def _inputs(job: Job, notes: str) -> str:
     parts = [f"Video: {seconds:.0f} s, {shape}, {'voice-over explainer' if job.mode == 'voice' else 'talking head'}."]
     if job.style == "quiz":
         parts.append("Quiz. Invite viewers to play. Keep answers and identifying photos out of the cover and upload copy. Use no photo slots.")
+    if job.style == "daily-cricket":
+        parts.append("Daily Cricket News. Cover the whole bulletin with roundup scope. Choose up to three photos from distinct lead stories. Preserve report qualifications. Use the actual story timestamps in the video description.")
     if job.plan and job.plan.story.strip():
         parts += ["Editor's notes on the story:", job.plan.story.strip()]
     if job.plan:

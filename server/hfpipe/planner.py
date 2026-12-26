@@ -230,6 +230,11 @@ def plan_job(job: Job, notes: str = "", fresh: bool = False, provider: str = "",
         plan.camera_position = direction.placement(job, notes, plan.camera_position, job.plan if revise else None)
     if job.style == direction.CREATOR:
         plan.scenes = [s for s in plan.scenes if s.template in direction.OVERLAYS | direction.FULL]
+    if job.style == direction.DAILY:
+        plan.scenes = [s for s in plan.scenes if s.template=="stage-news" and str(s.data.get("title") or "").strip()]
+        if not plan.scenes:
+            raise ValueError("No cricket stories found. Include your spoken updates in the captions.")
+        plan.camera_position = direction.placement(job, notes, plan.camera_position, job.plan if revise else None)
     if job.style == direction.QUIZ:
         plan.scenes = [s for s in plan.scenes if s.template == "stage-quiz"]
         if not plan.scenes:
@@ -258,4 +263,4 @@ def _known_templates() -> set[str]:
 
 def styles() -> list[str]:
     """Selectable compositions. Older plans retain their render paths."""
-    return ["half-screen", direction.CREATOR, direction.QUIZ]
+    return ["half-screen", direction.CREATOR, direction.QUIZ, direction.DAILY]
