@@ -4,6 +4,7 @@ import hmac
 import base64
 import shutil
 import tempfile
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -11,7 +12,7 @@ from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, Request
 from fastapi.responses import FileResponse, HTMLResponse
 from pydantic import BaseModel
 
-from . import config, photo, pipeline, planner, press, render, seo, store, usage, voice
+from . import config, photo, pipeline, planner, press, render, seo, store, team, usage, voice
 from .media import probe, to_png
 from .models import ORIENT, Job
 from .plan import normalize, slug
@@ -20,14 +21,35 @@ from .srt import parse_srt
 VIDEO_EXT = {".mp4", ".mov", ".m4v"}
 SCREENSHOT_SIDE = 2800  # voice videos zoom right into screenshots, so they keep their detail
 DASHBOARD = Path(__file__).with_name("dashboard.html")
+JOIN = Path(__file__).with_name("join.html")
+EDITOR_ROUTES = ("/health", "/jobs", "/styles", "/press/render")  # everything else is the creator's
 
 
 def require_token(request: Request, authorization: str = Header(default="")) -> None:
-    if not config.API_TOKEN or request.url.path == "/dashboard":  # the page itself is static; its data calls need the token
+    """Sets request.state.editor: "" for the creator, else the editor's name. Editors reach only their own jobs."""
+    request.state.editor = ""
+    path = request.url.path
+    if not config.API_TOKEN or path in ("/dashboard", "/join"):  # static pages; their data calls need the token
         return
     supplied = authorization.removeprefix("Bearer ").strip()
-    if not hmac.compare_digest(supplied, config.API_TOKEN):
+    if hmac.compare_digest(supplied.encode(), config.API_TOKEN.encode()):
+        return
+    editor = team.find(supplied)
+    if editor is None:
         raise HTTPException(401, "bad or missing token")
+    request.state.editor = editor
+    if path == "/photo/plan":
+        raise HTTPException(403, "AI photo posts are for the channel owner. Start from the template instead.")
+    if not any(path == p or path.startswith(p + "/") for p in EDITOR_ROUTES):
+        raise HTTPException(403, "Only the channel owner can do this.")
+    if "job_id" in request.path_params and _job(request.path_params["job_id"]).owner != editor:
+        raise HTTPException(404, "job not found")
+
+
+def _ask(job: Job, editor: str, kind: str, args: dict[str, Any]) -> dict[str, Any]:
+    """An editor's AI request waits on the job. Nothing runs until the creator approves it (approve_request)."""
+    job.request, job.request_note = {"kind": kind, "by": editor, "at": datetime.now(timezone.utc).isoformat(), "args": args}, ""
+    return view(store.save(job))
 
 
 app = FastAPI(title="hfpipe", dependencies=[Depends(require_token)])
@@ -88,12 +110,13 @@ def _save_upload(upload: UploadFile, dest: Path) -> Path:
 
 
 @app.get("/health")
-def health() -> dict[str, Any]:
-    return {"ok": True, "validator": config.VALIDATOR.exists(), "templates": render.available_templates()}
+def health(request: Request) -> dict[str, Any]:
+    return {"ok": True, "member": request.state.editor, "validator": config.VALIDATOR.exists(), "templates": render.available_templates()}
 
 
 @app.post("/jobs")
 def create_job(
+    request: Request,
     video: UploadFile = File(...),
     captions: UploadFile = File(...),
     script: str = Form(""),
@@ -136,7 +159,9 @@ def create_job(
                          tighten=tighten and not is_voice,
                          pace=pace if not is_voice and pace in planner.PACES else "auto",
                          style=style if style in (voice.LOOKS if is_voice else planner.styles()) else "",
-                         mode="voice" if is_voice else "talking"))  # type: ignore[arg-type]
+                         mode="voice" if is_voice else "talking", owner=request.state.editor))  # type: ignore[arg-type]
+    if auto_plan and job.owner:
+        return _ask(job, job.owner, "plan", PlanRequest(provider=provider, revise=False).model_dump())
     if auto_plan:
         job = pipeline.set_status(job, "planning")
         pipeline.submit(pipeline.plan, job_id, "", True, provider)
@@ -144,9 +169,10 @@ def create_job(
 
 
 @app.get("/jobs")
-def list_jobs() -> list[dict[str, Any]]:
+def list_jobs(request: Request) -> list[dict[str, Any]]:
+    editor = request.state.editor
     return [{"id": j.id, "created": j.created, "status": j.status, "duration_s": j.video.duration_us / 1e6}
-            for j in store.all_jobs()]
+            for j in store.all_jobs() if not editor or j.owner == editor]
 
 
 @app.get("/jobs/{job_id}")
@@ -165,10 +191,19 @@ class PlanRequest(BaseModel):
 
 
 @app.post("/jobs/{job_id}/plan")
-def replan(job_id: str, body: PlanRequest) -> dict[str, Any]:
+def replan(job_id: str, body: PlanRequest, request: Request) -> dict[str, Any]:
     job = _job(job_id)
     if job.status in ("planning", "rendering"):
         raise HTTPException(409, f"job is {job.status}")
+    if request.state.editor:
+        if body.remember:
+            raise HTTPException(403, "Only the channel owner can save preferences for all videos.")
+        return _ask(job, request.state.editor, "plan", body.model_dump())
+    return _plan(job, body)
+
+
+def _plan(job: Job, body: PlanRequest) -> dict[str, Any]:
+    job_id = job.id
     allowed = voice.LOOKS if job.mode == "voice" else set(planner.styles())
     changed = False
     if body.style is not None and (body.style == "" or body.style in allowed):
@@ -252,9 +287,17 @@ def upload_asset(job_id: str, slot: str, photo: UploadFile = File(...)) -> dict[
 
 
 @app.post("/jobs/{job_id}/render")
-def start_render(job_id: str, visual_review: bool | None = None) -> dict[str, Any]:
+def start_render(job_id: str, request: Request, visual_review: bool | None = None) -> dict[str, Any]:
     job = _job(job_id)
     _editable(job)
+    # Talking videos render on this PC alone. Voice scenes and the visual check are written by the AI.
+    if request.state.editor and (job.mode == "voice" or visual_review):
+        return _ask(job, request.state.editor, "render", {"visual_review": visual_review})
+    return _render(job, visual_review)
+
+
+def _render(job: Job, visual_review: bool | None) -> dict[str, Any]:
+    job_id = job.id
     if job.mode == "talking" and visual_review is not None:
         job.review = None
     job = pipeline.set_status(job, "rendering")
@@ -291,14 +334,20 @@ class ReviewRequest(BaseModel):
 
 
 @app.post("/jobs/{job_id}/review")
-def start_review(job_id: str, body: ReviewRequest) -> dict[str, Any]:
+def start_review(job_id: str, body: ReviewRequest, request: Request) -> dict[str, Any]:
     job = _job(job_id)
     if job.status in ("planning", "rendering", "reviewing"):
         raise HTTPException(409, f"job is {job.status}")
     if not job.exports:
         raise HTTPException(409, "render the graphics before reviewing")
+    if request.state.editor:
+        return _ask(job, request.state.editor, "review", body.model_dump())
+    return _review(job, body)
+
+
+def _review(job: Job, body: ReviewRequest) -> dict[str, Any]:
     job = pipeline.set_status(job, "reviewing")
-    pipeline.submit(pipeline.review_job, job_id, body.fix)
+    pipeline.submit(pipeline.review_job, job.id, body.fix)
     return view(job)
 
 
@@ -336,7 +385,7 @@ def plan_photo(story: str = Form(..., min_length=1, max_length=6000), fresh: boo
 
 
 @app.post("/press/render")
-def render_post(design: str = Form(..., max_length=12000), job_id: str = Form(""),
+def render_post(request: Request, design: str = Form(..., max_length=12000), job_id: str = Form(""),
                 photo: UploadFile | None = File(None)):
     """Fast, stateless proof. The same bytes become the saved image; no planner call during editing."""
     try:
@@ -352,6 +401,8 @@ def render_post(design: str = Form(..., max_length=12000), job_id: str = Form(""
             pic = press.open_photo(photo.file)
         elif job_id:
             job = _job(job_id)
+            if request.state.editor and job.owner != request.state.editor:
+                raise HTTPException(404, "job not found")
             cover = (seo.load(job.id) or {}).get("thumbnail") or {}
             if spec.version.startswith("cover1-"):
                 if spec.version != cover.get("version"):
@@ -369,13 +420,66 @@ def render_post(design: str = Form(..., max_length=12000), job_id: str = Form(""
 
 
 @app.post("/jobs/{job_id}/seo")
-def write_seo(job_id: str, body: SeoRequest) -> dict[str, Any]:
+def write_seo(job_id: str, body: SeoRequest, request: Request) -> dict[str, Any]:
     """(Re)write the YouTube/Instagram title, description and keywords in the background; the app polls."""
     job = _job(job_id)
     if not job.captions and not job.script.strip():
         raise HTTPException(409, "no captions or script to write from")
+    if request.state.editor:
+        return _ask(job, request.state.editor, "seo", body.model_dump())
     seo.start(job_id, body.notes, force=True)
     return view(job)
+
+
+@app.get("/team/requests")
+def team_requests() -> list[dict[str, Any]]:
+    """What editors are waiting for, oldest first, with enough of each video for the creator to decide."""
+    waiting = [j for j in store.all_jobs() if j.request]
+    return [{"id": j.id, "by": j.request["by"], "kind": j.request["kind"], "at": j.request["at"],
+             "notes": j.request["args"].get("notes", ""), "duration_s": round(j.video.duration_us / 1e6, 1),
+             "mode": j.mode, "style": j.style, "provider": j.provider, "script": j.script[:600],
+             "captions": " ".join(c.text for c in j.captions)[:400]}
+            for j in sorted(waiting, key=lambda j: j.request["at"])]  # type: ignore[index]
+
+
+class ApproveRequest(BaseModel):
+    at: str  # the request the creator was looking at: a newer one needs its own look
+
+
+@app.post("/team/requests/{job_id}/approve")
+def approve_request(job_id: str, body: ApproveRequest) -> dict[str, Any]:
+    """The creator's Start AI tap: the only way an editor's request reaches Claude."""
+    job = _job(job_id)
+    if not job.request or job.request["at"] != body.at:
+        raise HTTPException(409, "This request changed. Refresh the list and look again.")
+    if job.status in ("planning", "rendering", "reviewing"):
+        raise HTTPException(409, f"job is {job.status}")
+    kind, args = job.request["kind"], job.request["args"]
+    if kind == "render":
+        _editable(job)
+    elif kind == "review" and not job.exports:
+        raise HTTPException(409, "render the graphics before reviewing")
+    job.request, job.request_note = None, ""
+    store.save(job)
+    if kind == "plan":
+        return _plan(job, PlanRequest(**args))
+    if kind == "render":
+        return _render(job, args["visual_review"])
+    if kind == "review":
+        return _review(job, ReviewRequest(**args))
+    seo.start(job_id, args["notes"], force=True)
+    return view(job)
+
+
+class DeclineRequest(BaseModel):
+    reason: str = ""
+
+
+@app.post("/team/requests/{job_id}/decline")
+def decline_request(job_id: str, body: DeclineRequest) -> dict[str, Any]:
+    job = _job(job_id)
+    job.request, job.request_note = None, "Not approved. " + (body.reason.strip()[:300] or "Ask the channel owner.")
+    return view(store.save(job))
 
 
 @app.get("/jobs/{job_id}/seo.txt")
@@ -416,11 +520,16 @@ def get_dashboard_data() -> dict[str, Any]:
         j = jobs.get(row["job_id"])
         if j:
             row.update(created=j.created, status=j.status, video=j.video.file, duration_s=round(j.video.duration_us / 1e6, 1),
-                       ratios=j.ratios, exports=len(j.exports), provider_choice=j.provider,
+                       owner=j.owner, ratios=j.ratios, exports=len(j.exports), provider_choice=j.provider,
                        scenes=len(j.plan.scenes) if j.plan else 0)
     data["edits"] = {"jobs": len(jobs), "exported": sum(1 for j in jobs.values() if j.exports)}
     data["providers"] = {"claude": config.PLANNER_MODEL, "codex": config.CODEX_MODEL}
     return data
+
+
+@app.get("/join", response_class=HTMLResponse)
+def join_page() -> str:
+    return JOIN.read_text(encoding="utf-8")
 
 
 @app.get("/dashboard", response_class=HTMLResponse)

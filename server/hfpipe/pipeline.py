@@ -92,7 +92,7 @@ def render_and_export(job_id: str, done: str = "rendered") -> None:
         prepare(job_id)
         job = store.load(job_id)
         assert job.plan is not None
-        if job.provider == "claude":  # upload copy (title, description, caption) is written while the video renders
+        if job.provider == "claude" and not job.owner:  # an editor's render never starts AI by itself; upload copy (title, description, caption) is written while the video renders
             seo.start(job_id)
         if job.mode == "voice":
             with usage.metered(job_id, "make"):
@@ -128,6 +128,8 @@ def render_and_review(job_id: str, visual_review: bool | None = None) -> None:
         render_and_export(job_id)
     job = store.load(job_id)
     if job.mode == "voice" or job.status == "error":
+        return
+    if not requested and before.owner:  # an editor's plain render: no AI look unless the creator approved one
         return
     if not requested and (visual_review is False or not config.AUTO_REVIEW or job.provider != "claude" or job.review is not None):
         return

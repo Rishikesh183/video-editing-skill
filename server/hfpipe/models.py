@@ -102,3 +102,6 @@ class Job(BaseModel):
     style: str = ""  # talking composition (empty = Auto) or a voice-specific look
     pace: Literal["auto", "measured", "quick"] = "auto"
     mode: Literal["talking", "voice"] = "talking"  # voice = a voice recording only; the whole picture is generated
+    owner: str = ""  # the editor who sent it (team.py); empty = the creator
+    request: dict | None = None  # AI work an editor asked for, {kind, by, at, args}: runs when the creator approves it
+    request_note: str = ""  # why the creator declined the last request

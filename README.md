@@ -62,6 +62,27 @@ tailscale serve --bg 8787           # in another terminal, once; prints https://
 On the phone: open a project → **AI graphics** → settings. Enter the `https://…ts.net` address and the token from
 `data\api-token.txt`.
 
+## Editors (the CRICMAWA team)
+
+Editors use CutAgent on their own phones with this PC. They never log in to the PC or to Claude, and see only their own
+jobs. **Every AI step they ask for waits until the creator taps Start AI** (CutAgent home → Team requests). The Claude
+login is for the creator alone, so do not add an automatic approval. Rendering a talking video uses no AI and starts
+straight away; planning, voice videos, the visual check and the title/description wait.
+
+1. Once, in the [Tailscale policy](https://login.tailscale.com/admin/acls/file), limit editors to this server. Replace
+   the rule that allows everything (`"src": ["*"]`) with these two; without this step an editor can reach every open port
+   on the PC:
+   ```json
+   {"src": ["autogroup:member"], "dst": ["*"], "ip": ["*"]},
+   {"src": ["autogroup:shared"], "dst": ["*"], "ip": ["tcp:443"]}
+   ```
+2. For each editor: Tailscale → Machines → this PC → Share → copy a single-use link. They install Tailscale on Android,
+   sign in with their own account and accept it.
+3. `.\team.cmd add Ravi` prints their invite link for CutAgent. It works like a password: send it only to them.
+   `.\team.cmd list` shows everyone. `.\team.cmd remove Ravi` cuts access at once (also revoke the Tailscale share).
+   Adding someone again gives a new link and cancels the old one.
+4. Each editor needs their own captions key (a free Groq key) in Caption settings.
+
 ## Using it
 
 1. Put your talking video on the main track and run **Captions** first, because the plan is built from them.

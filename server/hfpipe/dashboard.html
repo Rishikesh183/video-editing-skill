@@ -173,7 +173,7 @@
     $("axisFrom").textContent = days[0].slice(5); $("axisTo").textContent = "today";
 
     const head = `<tr><th>When</th><th>Video</th><th>Planner</th><th class="num">Plans</th><th class="num">Cached</th><th class="num">Tokens</th><th class="num">Cost</th><th class="num">5-hour</th><th class="num">Week</th><th>Status</th></tr>`;
-    $("jobs").innerHTML = head + d.jobs.map((j) => `<tr><td>${(j.last_ts || "").slice(0, 16)}</td><td>${j.video || j.job_id}${j.duration_s ? ` · ${j.duration_s}s` : ""}</td>` +
+    $("jobs").innerHTML = head + d.jobs.map((j) => `<tr><td>${(j.last_ts || "").slice(0, 16)}</td><td>${j.video || j.job_id}${j.owner ? " · " + j.owner : ""}${j.duration_s ? ` · ${j.duration_s}s` : ""}</td>` +
       `<td>${(j.providers || "").split(",").map((p) => `<span class="dot" style="background:var(--${p})"></span>${NAMES[p] || p}`).join(" ")}</td>` +
       `<td class="num">${j.plans}</td><td class="num">${j.cached}</td><td class="num">${fmt(tok(j))}</td><td class="num">${usd(j.cost_usd)}</td><td class="num">${j.limits ? j.limits.session_used + "%" : "-"}</td><td class="num">${j.limits ? j.limits.week_used + "%" : "-"}</td><td>${j.status || ""}${j.exports ? " · exported" : ""}</td></tr>`).join("");
     $("sub").textContent = `${d.edits.jobs} edits · updated ${new Date().toLocaleTimeString()}`;

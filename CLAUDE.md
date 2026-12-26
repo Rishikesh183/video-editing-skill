@@ -11,6 +11,10 @@ exports a CutAgent project bundle the phone imports. README.md is the full manua
   (clips, layers, titles, joins, captions, text layout), `native.py` app-native moments (titles, straps, cut-outs),
   `render.py` HyperFrames scenes, `sfx.py` sound effects, `tighten.py` pauses/retakes, `usage.py` plan-limit tracking,
   `plan.py` plan cleanup + photo rules, `photo.py` the photo editor's content call (cached; edits stay on the phone), `halfscreen.py` / `board.py` / `qa.py` / `presenter.py` the styles.
+- `server/hfpipe/team.py`: editors (hashed tokens in `data/team.json`, `team.cmd add|list|remove`). An editor's AI request is
+  stored on the job (`Job.request`) and runs only from `/team/requests/<id>/approve`, the creator's Start AI tap. Never add
+  auto-approval, and route any new AI call an editor can trigger through `api._ask` (the Claude login is the creator's alone).
+  New routes are closed to editors unless listed in `api.EDITOR_ROUTES`.
 - `planner/`: prompts. `system.md` (templates + photo rules), `styles/<style>.md`, `voice/` (voice videos and
   `voice/looks/`), `lessons.md` = the creator's standing preferences (read by every plan and review).
 - `templates/`: HyperFrames scene templates (`_voice/kit.css|js` for voice looks). `validator/`: builds CutAgent's own
